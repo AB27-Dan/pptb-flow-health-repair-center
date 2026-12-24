@@ -1,0 +1,66 @@
+{
+    "name": "@365solution/pptb-flow-health-repair-center",
+    "version": "0.1.0",
+    "displayName": "Flow Health & Repair Center",
+    "description": "Find out why Power Automate cloud flows fail, stop or never start: plain-language dashboard, connection reference audit and Dataverse trigger checks. Read-only.",
+    "main": "index.html",
+    "icon": "icons/icon.svg",
+    "author": "Abhishek Bhansali",
+    "contributors": [
+        {
+            "name": "Abhishek Bhansali",
+            "url": "https://www.365solution.dk/"
+        }
+    ],
+    "license": "MIT",
+    "homepage": "https://github.com/AB27-Dan/pptb-flow-health-repair-center",
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/AB27-Dan/pptb-flow-health-repair-center.git"
+    },
+    "bugs": {
+        "url": "https://github.com/AB27-Dan/pptb-flow-health-repair-center/issues"
+    },
+    "configurations": {
+        "repository": "https://github.com/AB27-Dan/pptb-flow-health-repair-center",
+        "website": "https://www.365solution.dk/",
+        "readmeUrl": "https://raw.githubusercontent.com/AB27-Dan/pptb-flow-health-repair-center/main/README.md"
+    },
+    "features": {
+        "connections": 1,
+        "minAPI": "1.2.7"
+    },
+    "keywords": [
+        "pptb",
+        "power-platform-toolbox",
+        "power-automate",
+        "cloud-flows",
+        "dataverse",
+        "connection-reference",
+        "troubleshooting"
+    ],
+    "engines": {
+        "node": ">=20.19.0"
+    },
+    "type": "module",
+    "scripts": {
+        "dev": "vite",
+        "build": "tsc --noEmit && vite build",
+        "watch": "vite build --watch",
+        "test": "vitest run",
+        "validate": "pptb-validate",
+        "finalize-package": "npm shrinkwrap",
+        "prepublishOnly": "npm test && npm run build && npm run validate"
+    },
+    "files": [
+        "dist",
+        "npm-shrinkwrap.json"
+    ],
+    "devDependencies": {
+        "@pptb/types": "^1.2.9",
+        "@types/node": "^22.20.8",
+        "typescript": "^5.9.3",
+        "vite": "^7.3.8",
+        "vitest": "^5.1.2"
+    }
+}
