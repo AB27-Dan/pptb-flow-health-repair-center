@@ -4,7 +4,7 @@ import { explainError } from '../src/core/errors';
 import { csvCell, findingsCsv, snapshotJson } from '../src/core/report';
 import { describeSilent, detectSilentFlows, type RowCounter } from '../src/core/silent';
 import { buildStatistics, normalizeStatus, successRate } from '../src/core/stats';
-import { verdict } from '../src/ui/views';
+import { filterFindings, verdict } from '../src/ui/views';
 import { dashboard, daysAgo, findings, flow, reference, registration, snapshot, triggerFlow, uses } from './helpers';
 
 describe('error explanations', () => {
@@ -129,6 +129,17 @@ describe('flows that are On but not triggering', () => {
         expect(items[0].problem).toMatch(/^Not triggering:/);
         expect(items[0].explanation).toContain('Trigger Owner');
     });
+});
+
+it('filters findings by severity and flow', () => {
+    const [on, off] = [flow({ ownerIsDisabled: true }), flow({ state: 'Off', isManaged: true })];
+    const s = snapshot([on, off], findings([on, off], [reference('unused')]));
+    const ids = (...args: [number, Parameters<typeof filterFindings>[2]]) => filterFindings(s, ...args).map((f) => f.ruleId).sort();
+    expect(ids(0, 'all')).toEqual(['FHRC005', 'FHRC006', 'FHRC008']);
+    expect(ids(2, 'all')).toEqual(['FHRC006']);
+    expect(ids(0, 'on')).toEqual(['FHRC006']);
+    expect(ids(0, 'unmanaged')).toEqual(['FHRC006']);
+    expect(ids(0, 'managed')).toEqual(['FHRC005']);
 });
 
 describe('reports', () => {

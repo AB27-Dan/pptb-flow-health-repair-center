@@ -24,8 +24,10 @@ export function needsAudit(actions: Actions, what: string): HTMLElement {
 
 // ---- Dashboard
 
+const urgentCount = (items: AttentionItem[]): number => items.filter((i) => i.level !== 'Warning').length;
+
 export function verdict(data: Dashboard, items: AttentionItem[]): { level: string; text: string } {
-    const urgent = items.filter((i) => i.level !== 'Warning').length;
+    const urgent = urgentCount(items);
     if (urgent > 0) return { level: 'Critical', text: `${urgent} flow${urgent === 1 ? ' needs' : 's need'} attention now` };
     if (items.length > 0) return { level: 'Warning', text: `Nothing urgent; ${items.length} flow${items.length === 1 ? '' : 's'} to review` };
     if (data.flows.length === 0) return { level: 'Unknown', text: 'No cloud flows found in this scope' };
@@ -36,6 +38,7 @@ export function verdict(data: Dashboard, items: AttentionItem[]): { level: strin
 
 export function dashboardView(data: Dashboard, items: AttentionItem[], audit: AuditSnapshot | null, actions: Actions): HTMLElement {
     const top = verdict(data, items);
+    const urgent = urgentCount(items);
     const on = data.flows.filter((f) => f.state === 'On').length;
     const suspended = data.flows.filter((f) => f.state === 'Suspended').length;
     const rate = data.runs && successRate(data.runs);
@@ -54,14 +57,14 @@ export function dashboardView(data: Dashboard, items: AttentionItem[], audit: Au
         h(
             'div',
             { class: 'tiles' },
-            tile('Flows needing attention', formatNumber(items.length), `of ${formatNumber(data.flows.length)} flows`),
+            tile('Need attention now', formatNumber(urgent), `${items.length > urgent ? `plus ${formatNumber(items.length - urgent)} to review, ` : ''}of ${formatNumber(data.flows.length)} flows`),
             tile('Failed runs', data.runs ? formatNumber(data.runs.failed) + plus : 'Not available', data.runs ? `of ${formatNumber(data.runs.total)}${plus} runs` : 'No run history'),
             tile('Success rate', typeof rate === 'number' ? `${(Math.floor(rate * 1000) / 10).toLocaleString()}%` : 'Not available', 'Succeeded and failed runs only'),
             tile('Flows switched on', formatNumber(on), suspended > 0 ? `${suspended} suspended` : 'None suspended'),
         ),
         h('p', { class: 'muted note' }, `${data.runNote} ${data.silentNote}`),
         section(
-            'Needs attention',
+            'Needs attention or review',
             masterDetail<AttentionItem>({
                 label: 'flows that need attention',
                 rows: items,
@@ -129,8 +132,30 @@ function failuresTable(failures: RunFailure[], actions: Actions): HTMLElement {
 
 // ---- Findings
 
+const FLOW_FILTERS = { all: 'All flows and references', on: 'Flows that are On', unmanaged: 'Unmanaged flows', managed: 'Managed flows' } as const;
+export type FlowFilter = keyof typeof FLOW_FILTERS;
+
+/** Findings about a reference, not a flow, only show when all flows are shown. */
+export function filterFindings(audit: AuditSnapshot, minimum: number, filter: FlowFilter): Finding[] {
+    const matches = (f: Flow): boolean => filter === 'all' || (filter === 'on' ? f.state === 'On' : f.isManaged === (filter === 'managed'));
+    const flows = new Set(audit.flows.filter(matches).map((f) => f.workflowId));
+    return audit.findings.filter((f) => SEVERITY_RANK[f.severity] >= minimum && (filter === 'all' || (f.workflowId !== null && flows.has(f.workflowId))));
+}
+
 export function findingsView(audit: AuditSnapshot, actions: Actions): HTMLElement {
     let minimum = 0;
+    let flowFilter: FlowFilter = 'all';
+    const flowSelect = h(
+        'select',
+        {
+            'aria-label': 'Flows',
+            onChange: (e: Event) => {
+                flowFilter = (e.target as HTMLSelectElement).value as FlowFilter;
+                draw();
+            },
+        },
+        ...Object.entries(FLOW_FILTERS).map(([value, label]) => h('option', { value }, label)),
+    );
     const holder = h('div', { class: 'fill' });
     const filter = h(
         'select',
@@ -149,11 +174,11 @@ export function findingsView(audit: AuditSnapshot, actions: Actions): HTMLElemen
         holder.replaceChildren(
             masterDetail<Finding>({
                 label: 'findings',
-                rows: audit.findings.filter((f) => SEVERITY_RANK[f.severity] >= minimum),
+                rows: filterFindings(audit, minimum, flowFilter),
                 key: (f) => f.id,
                 search: (f) => `${f.ruleId} ${f.title} ${f.flowName} ${f.referenceName} ${f.description}`,
-                empty: 'No findings at this severity.',
-                controls: [filter],
+                empty: 'No findings for this choice.',
+                controls: [filter, flowSelect],
                 columns: [
                     { title: 'Severity', cell: (f) => badge(f.severity), sort: (f) => -SEVERITY_RANK[f.severity], width: '110px' },
                     { title: 'Problem', cell: (f) => f.title, sort: (f) => f.title },
