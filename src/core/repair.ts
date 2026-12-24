@@ -9,13 +9,15 @@ import {
     type Flow,
     type FlowState,
     type OwnerFacts,
+    type TriggerRegistration,
 } from './models';
 
 /**
  * Safe changes: plan -> preflight against live data -> explicit approval -> one write at a time -> verify.
- * Only two things can change: the connection of a connection reference, and whether a flow is on.
+ * Three things can change: the connection of a connection reference, whether a flow is on, and a flow's
+ * trigger registration, which is removed while the flow is off and made again by turning the flow on.
  */
-export type RepairAction = 'Rebind' | 'TurnOn' | 'TurnOff';
+export type RepairAction = 'Rebind' | 'TurnOn' | 'TurnOff' | 'RepairTrigger';
 export type CheckOutcome = 'Passed' | 'Warning' | 'Failed' | 'NotChecked';
 export type ItemStatus = 'Planned' | 'Ready' | 'NeedsReview' | 'Blocked';
 export type ResultStatus = 'Succeeded' | 'Failed' | 'Uncertain' | 'Skipped';
@@ -79,7 +81,9 @@ export interface Execution {
     items: ItemResult[];
 }
 
-/** Live access to Dataverse. The two write methods are the only ones in the tool. */
+export type LiveRegistration = Pick<TriggerRegistration, 'id' | 'entityName' | 'workflowId'> & OwnerFacts;
+
+/** Live access to Dataverse. The three write methods are the only ones in the tool. */
 export interface RepairGateway {
     /** Never cached: ToolBox can switch the connection while a plan runs. */
     organizationId(): Promise<string>;
@@ -89,6 +93,10 @@ export interface RepairGateway {
     canWrite(table: 'workflow' | 'connectionreference', id: string): Promise<boolean>;
     bindReference(id: string, connectionId: string): Promise<void>;
     setFlowState(id: string, state: 'On' | 'Off'): Promise<void>;
+    /** Active registrations named after this flow. */
+    registrations(workflowId: string): Promise<LiveRegistration[]>;
+    canDeleteRegistration(id: string): Promise<boolean>;
+    deleteRegistration(id: string): Promise<void>;
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -96,7 +104,7 @@ const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.tri
 const CONNECTION_CHECK = 'New connection signs in';
 
 export const describeItem = (i: Pick<RepairItem, 'action' | 'targetName'>): string =>
-    i.action === 'Rebind' ? `Change the connection of '${i.targetName}'` : `Turn ${i.action === 'TurnOn' ? 'on' : 'off'} '${i.targetName}'`;
+    i.action === 'RepairTrigger' ? `Repair the trigger of '${i.targetName}'` : i.action === 'Rebind' ? `Change the connection of '${i.targetName}'` : `Turn ${i.action === 'TurnOn' ? 'on' : 'off'} '${i.targetName}'`;
 
 // ---- Planning (never touches Dataverse)
 
@@ -172,10 +180,24 @@ export const planRebind = (s: AuditSnapshot, reference: ConnectionReference, can
         impactedFlows: flowsUsing(s, reference.logicalName).map((f) => f.name),
     });
 
+const TRIGGER_RULES = ['FHRC016', 'FHRC017', 'FHRC018', 'FHRC019'];
+
+/** Flows that are On and have a missing, badly owned or duplicate trigger registration. */
+export const flowsWithTriggerProblem = (s: AuditSnapshot): Flow[] => {
+    const ids = new Set(s.findings.filter((f) => TRIGGER_RULES.includes(f.ruleId)).map((f) => f.workflowId));
+    return s.flows.filter((f) => f.state === 'On' && f.trigger && ids.has(f.workflowId));
+};
+
+export const planTriggerRepairs = (flows: Flow[]): RepairItem[] =>
+    flows.map((f) => newItem({ action: 'RepairTrigger', targetId: f.workflowId, targetName: f.name, before: 'On', after: 'On', connector: null, source: '', impactedFlows: [f.name] }));
+
+/** A repaired trigger can't be put back: the old registration is gone, and it was the problem. */
+export const isReversible = (r: ItemResult): boolean => r.status === 'Succeeded' && r.action !== 'RepairTrigger' && (r.action !== 'Rebind' || r.before !== '');
+
 /** Reverses the changes that succeeded. It goes through preflight and approval like any other plan. */
 export function planRollback(e: Execution): RepairPlan {
     const items = e.items
-        .filter((r) => r.status === 'Succeeded' && (r.action !== 'Rebind' || r.before !== ''))
+        .filter(isReversible)
         .reverse()
         .map((r) =>
             newItem({
@@ -215,7 +237,7 @@ export async function preflight(plan: RepairPlan, audit: AuditSnapshot | null, g
         if (signal.aborted) return;
         item.checks = [environment];
         try {
-            item.checks.push(...(item.action === 'Rebind' ? await checkRebind(item, snapshot, gateway) : await checkFlow(item, plan, snapshot, gateway, user)));
+            item.checks.push(...(item.action === 'Rebind' ? await checkRebind(item, snapshot, gateway) : item.action === 'RepairTrigger' ? await checkTrigger(item, snapshot, gateway, user) : await checkFlow(item, plan, snapshot, gateway, user)));
         } catch (e) {
             item.checks.push({ name: 'Read live data', outcome: 'NotChecked', detail: message(e) });
         }
@@ -314,6 +336,38 @@ async function checkFlow(item: RepairItem, plan: RepairPlan, snapshot: AuditSnap
     return checks;
 }
 
+async function checkTrigger(item: RepairItem, snapshot: AuditSnapshot | null, gateway: RepairGateway, user: OwnerFacts | null): Promise<Check[]> {
+    const live = await gateway.flow(item.targetId);
+    if (!live) return [{ name: 'Still exists', outcome: 'Failed', detail: 'The flow no longer exists.' }];
+    const checks: Check[] = [unchanged(item.before, live.state), await writeCheck(gateway, 'workflow', item.targetId)];
+
+    // The new registration belongs to whoever turns the flow on, so the wrong account would repeat the problem.
+    const name = 'New trigger owner';
+    if (!user) checks.push({ name, outcome: 'NotChecked', detail: 'Your account could not be read.' });
+    else if (user.ownerIsDisabled || isUnlicensedOrAdministrative(user))
+        checks.push({ name, outcome: 'Failed', detail: `The new trigger would belong to ${user.ownerName} (${ownerState(user)}), which causes the same problem. Connect, or impersonate, as an active, licensed account.` });
+    else checks.push({ name, outcome: ownerState(user) === 'Unknown' ? 'NotChecked' : 'Passed', detail: `${user.ownerName} (${ownerState(user)})` });
+
+    const old = await gateway.registrations(item.targetId);
+    checks.push({ name: 'Registrations now', outcome: 'Passed', detail: old.length === 0 ? 'None.' : old.map((r) => `${r.ownerName} (${ownerState(r)})`).join(', ') });
+    for (const r of old) {
+        const allowed = await gateway.canDeleteRegistration(r.id);
+        // Turning the flow off normally removes a registration whose owner is disabled, so there it is not a must.
+        if (!allowed) checks.push({ name: 'You can remove the old registration', outcome: r.ownerIsDisabled ? 'Warning' : 'Failed', detail: `Your account cannot delete the registration of ${r.ownerName}.` });
+    }
+
+    // The flow has to come back on, so anything that can stop that matters here.
+    const blocking = snapshot?.findings.filter((f) => f.workflowId === item.targetId && SEVERITY_RANK[f.severity] >= SEVERITY_RANK.High && !TRIGGER_RULES.includes(f.ruleId)) ?? [];
+    if (!snapshot) checks.push({ name: 'Audit findings', outcome: 'NotChecked', detail: 'Run an audit of this environment first.' });
+    else if (blocking.length > 0) checks.push({ name: 'Audit findings', outcome: 'Failed', detail: `Fix first, or the flow may not turn on again: ${[...new Set(blocking.map((f) => `${f.title} (${f.ruleId})`))].join(', ')}.` });
+    else checks.push({ name: 'Audit findings', outcome: 'Passed', detail: 'Nothing else is wrong with this flow.' });
+
+    checks.push({ name: 'Effect', outcome: 'Warning', detail: 'The flow is turned off for a short time. Changes made to rows in that time do not start it. This cannot be rolled back.' });
+    if (old.length === 0 && snapshot?.findings.some((f) => f.workflowId === item.targetId && f.ruleId === 'FHRC016' && f.status !== 'Confirmed'))
+        checks.push({ name: 'Older registrations', outcome: 'Warning', detail: 'An older registration on this table may belong to this flow. The tool cannot tell and leaves it alone, so check afterwards that the flow does not run twice.' });
+    return checks;
+}
+
 // ---- Execution
 
 const VERIFY_ATTEMPTS = 4;
@@ -367,7 +421,7 @@ export async function execute(plan: RepairPlan, approved: Set<string>, gateway: 
         else if (signal.aborted) outcome.message = 'Cancelled before this change.';
         else {
             onProgress?.(done++, total, describeItem(item));
-            await executeItem(item, outcome, plan, gateway, wait);
+            await (item.action === 'RepairTrigger' ? repairTrigger : executeItem)(item, outcome, plan, gateway, wait);
             outcome.completedUtc = new Date().toISOString();
         }
     }
@@ -415,5 +469,72 @@ async function executeItem(item: RepairItem, outcome: ItemResult, plan: RepairPl
         if (writeError && !AMBIGUOUS.test(writeError) && outcome.observed !== null && same(outcome.observed, item.before)) return finish('Failed', `Not changed. ${writeError}`);
         if (attempt >= VERIFY_ATTEMPTS) return finish('Uncertain', `The change could not be confirmed (now '${outcome.observed ?? 'missing'}'). Check it before trying again.${writeError ? ` Write error: ${writeError}` : ''}`);
         await wait();
+    }
+}
+
+/** Off -> remove registrations that are left -> On -> check that there is exactly one new registration. */
+async function repairTrigger(item: RepairItem, outcome: ItemResult, plan: RepairPlan, gateway: RepairGateway, wait: () => Promise<void>): Promise<void> {
+    const finish = (status: ResultStatus, text: string): void => {
+        outcome.status = status;
+        outcome.message = text;
+    };
+    const setState = async (state: 'On' | 'Off'): Promise<ItemResult> => {
+        const step: ItemResult = { ...outcome };
+        const [action, before] = state === 'On' ? (['TurnOn', 'Off'] as const) : (['TurnOff', 'On'] as const);
+        await executeItem({ ...item, action, before, after: state }, step, plan, gateway, wait);
+        outcome.observed = step.observed;
+        return step;
+    };
+    const sameEnvironment = async (): Promise<boolean> => (await gateway.organizationId()) === plan.organizationId;
+
+    let old: LiveRegistration[];
+    try {
+        const user = await gateway.currentUser();
+        if (user.ownerIsDisabled || isUnlicensedOrAdministrative(user)) return finish('Skipped', `The new trigger would belong to ${user.ownerName} (${ownerState(user)}). Nothing was changed.`);
+        old = await gateway.registrations(item.targetId);
+    } catch (e) {
+        return finish('Skipped', `The current state could not be read, so nothing was changed. ${message(e)}`);
+    }
+
+    const off = await setState('Off');
+    if (off.status !== 'Succeeded') return finish(off.status, off.status === 'Uncertain' ? `The flow may be OFF now; check it. ${off.message}` : off.message);
+
+    // From here on the flow is off. Whatever goes wrong, it is turned on again.
+    let problem = '';
+    try {
+        // Turning a flow off removes some registrations by itself, after a moment.
+        let left = await gateway.registrations(item.targetId);
+        for (let attempt = 1; left.length > 0 && attempt < VERIFY_ATTEMPTS; attempt++) {
+            await wait();
+            left = await gateway.registrations(item.targetId);
+        }
+        for (const r of left) {
+            if (!(await sameEnvironment())) throw new Error('The connection was switched.');
+            if (r.workflowId !== item.targetId || (await gateway.flow(item.targetId))?.state !== 'Off') throw new Error('The flow changed during the repair.');
+            await gateway.deleteRegistration(r.id);
+        }
+        if (left.length > 0 && (await gateway.registrations(item.targetId)).length > 0) throw new Error('It is still there after deleting it.');
+    } catch (e) {
+        problem = ` The old registration could not be removed: ${message(e)}`;
+    }
+
+    const on = await setState('On');
+    if (on.status !== 'Succeeded') return finish(on.status === 'Uncertain' ? 'Uncertain' : 'Failed', `THE FLOW IS OFF, or may be. Turn it on in Power Automate. ${on.message}${problem}`);
+    if (problem) return finish('Failed', `The flow is on again, but its trigger was not repaired.${problem}`);
+
+    try {
+        const known = new Set(old.map((r) => r.id));
+        let now: LiveRegistration[] = [];
+        for (let attempt = 1; attempt <= 2 * VERIFY_ATTEMPTS; attempt++) {
+            if (!(await sameEnvironment())) return finish('Uncertain', 'The flow is on, but the connection was switched before its new trigger could be checked.');
+            now = await gateway.registrations(item.targetId);
+            if (now.some((r) => !known.has(r.id))) break;
+            await wait();
+        }
+        const owners = now.map((r) => `${r.ownerName} (${ownerState(r)})`).join(', ');
+        if (now.length === 1 && !known.has(now[0].id) && now[0].ownerIsDisabled !== true && !isUnlicensedOrAdministrative(now[0])) return finish('Succeeded', `The flow is on and has a new trigger registration, owned by ${owners}. Test it with a new row.`);
+        return finish('Uncertain', now.length === 0 ? 'The flow is on, but its new registration is not there yet. Run the audit again in a few minutes.' : `The flow is on, but its registrations are not as expected: ${owners}. Run the audit again.`);
+    } catch (e) {
+        return finish('Uncertain', `The flow is on, but its new trigger could not be checked. ${message(e)}`);
     }
 }

@@ -2,7 +2,7 @@ import { buildAttention } from './core/attention';
 import { readSnapshot, type Baseline } from './core/compare';
 import type { HealthState } from './core/health';
 import type { AuditSnapshot, ConnectionReference, Dashboard, Solution } from './core/models';
-import { createPlan, decide, execute, planFlowStates, planRebind, planRollback, preflight, rebindCandidates, type Execution, type RepairPlan } from './core/repair';
+import { createPlan, decide, execute, planFlowStates, planRebind, planRollback, planTriggerRepairs, preflight, rebindCandidates, type Execution, type RepairPlan } from './core/repair';
 import { differencesCsv, executionCsv, findingsCsv, inventoryCsv, snapshotJson } from './core/report';
 import { CancelledError, throwIfCancelled, type ReadOnlyHost } from './dataverse/client';
 import { readConnectionHealth } from './dataverse/connections';
@@ -65,6 +65,7 @@ const gateway = dataverseGateway({
     queryData: (...args) => dataverse().queryData(...args),
     getEntityMetadata: (...args) => dataverse().getEntityMetadata(...args),
     update: (...args) => dataverse().update(...args),
+    delete: (...args) => dataverse().delete(...args),
 });
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
@@ -328,6 +329,7 @@ const actions = {
     enableRepair: () => void enableRepair(),
     ticked: state.ticked,
     planFlows: (flows, desired) => state.audit && void openPlan(createPlan(state.audit, planFlowStates(state.audit, flows, desired))),
+    planTriggers: (flows) => state.audit && void openPlan(createPlan(state.audit, planTriggerRepairs(flows))),
     planRebind: (reference) => void chooseConnection(reference),
     get repairMode() {
         return state.repairMode;
@@ -373,6 +375,7 @@ function header(): HTMLElement {
             h('h1', {}, 'Flow Health & Repair Center'),
             connection ? h('span', { class: `environment environment-${connection.environment.toLowerCase()}`, title: connection.url }, `${connection.name} (${connection.environment})`) : h('span', { class: 'muted' }, 'Not connected'),
             h('span', { class: `read-only ${state.repairMode ? 'repair-on' : ''}` }, state.repairMode ? 'Repair mode' : 'Read-only'),
+            connection && !state.repairMode && h('button', { type: 'button', onClick: actions.enableRepair }, 'Turn on repair mode...'),
             state.repairMode &&
                 h(
                     'button',

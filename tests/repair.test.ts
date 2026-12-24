@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AuditSnapshot, Flow, FlowState } from '../src/core/models';
-import { createPlan, decide, execute, planFlowStates, planRebind, planRollback, preflight, rebindCandidates, type RepairGateway, type RepairItem, type RepairPlan } from '../src/core/repair';
+import { createPlan, decide, execute, planFlowStates, planRebind, planRollback, planTriggerRepairs, flowsWithTriggerProblem, preflight, rebindCandidates, type LiveRegistration, type RepairGateway, type RepairItem, type RepairPlan } from '../src/core/repair';
 import { executionCsv } from '../src/core/report';
 import { dataverseGateway } from '../src/dataverse/gateway';
-import { findings, flow, guid, reference, snapshot, triggerFlow, uses } from './helpers';
+import { findings, flow, guid, reference, registration, snapshot, triggerFlow, uses } from './helpers';
 
 const live = (): AbortSignal => new AbortController().signal;
 const USER = { ownerId: 'u', ownerName: 'Me', ownerIsDisabled: false, ownerIsLicensed: true, ownerAccessMode: 0, ownerIsApplicationUser: false };
@@ -19,6 +19,9 @@ function fake(audit: AuditSnapshot) {
         reference: vi.fn(async (id: string) => (connections.has(id) ? { connectorId: audit.connectionReferences.find((r) => r.id === id)!.connectorId, connectionId: connections.get(id)!, isActive: true } : null)),
         flow: vi.fn(async (id: string) => (states.has(id) ? { state: states.get(id)! } : null)),
         canWrite: vi.fn(async () => true),
+        registrations: vi.fn(async (_id: string): Promise<LiveRegistration[]> => []),
+        canDeleteRegistration: vi.fn(async () => true),
+        deleteRegistration: vi.fn(async (_id: string) => undefined),
         bindReference: vi.fn(async (id: string, c: string) => void (writes.push(id), connections.set(id, c))),
         setFlowState: vi.fn(async (id: string, s: 'On' | 'Off') => void (writes.push(id), states.set(id, s))),
     } satisfies RepairGateway;
@@ -209,6 +212,105 @@ describe('execution', () => {
     });
 });
 
+describe('trigger repair', () => {
+    /** `sticky`: the old registration stays when the flow is turned off, as with an enabled but unlicensed owner. */
+    async function broken(sticky = true, extra: Partial<Flow> = {}) {
+        const f = triggerFlow(extra);
+        const old = registration(f, { ownerIsLicensed: false, ownerAccessMode: 1, ownerName: 'Admin' });
+        const audit = { ...snapshot([f], findings([f], [], [old])), connectionReferences: [] };
+        const env = fake(audit);
+        let current: LiveRegistration[] = [old];
+        const log: string[] = [];
+        env.gateway.registrations.mockImplementation(async () => [...current]);
+        env.gateway.deleteRegistration.mockImplementation(async (id) => {
+            log.push(`delete while ${env.states.get(f.workflowId)}`);
+            current = current.filter((r) => r.id !== id);
+        });
+        env.gateway.setFlowState.mockImplementation(async (id, s) => {
+            log.push(s);
+            env.states.set(id, s);
+            if (s === 'Off' && !sticky) current = [];
+            if (s === 'On' && current.length === 0) current = [registration(f, { ownerName: 'Me' })];
+        });
+        const plan = createPlan(audit, planTriggerRepairs(flowsWithTriggerProblem(audit)));
+        const check = () => preflight(plan, audit, env.gateway, live());
+        await check();
+        const run = async () => (await execute(plan, all(plan), env.gateway, options())).items[0];
+        return { f, audit, plan, log, check, run, ...env };
+    }
+
+    it('turns the flow off, removes the old registration, and turns it on', async () => {
+        const t = await broken();
+        expect(t.plan.items[0].status).toBe('Ready');
+        expect(t.log).toEqual([]);
+        const result = await t.run();
+        expect(result).toMatchObject({ status: 'Succeeded', observed: 'On' });
+        expect(result.message).toContain('owned by Me');
+        expect(t.log).toEqual(['Off', 'delete while Off', 'On']);
+    });
+    it('deletes nothing when turning the flow off was enough', async () => {
+        const t = await broken(false);
+        expect((await t.run()).status).toBe('Succeeded');
+        expect(t.log).toEqual(['Off', 'On']);
+    });
+    it('is blocked for an account that would cause the same problem, also when that changes after approval', async () => {
+        const t = await broken();
+        t.gateway.currentUser.mockResolvedValue({ ...USER, ownerIsLicensed: false, ownerAccessMode: 1 });
+        expect((await t.run()).status).toBe('Skipped');
+        expect(t.log).toEqual([]);
+        await t.check();
+        expect(outcome(t.plan.items[0], 'New trigger owner')).toBe('Failed');
+        expect(t.plan.items[0].status).toBe('Blocked');
+    });
+    it('is blocked when something else could stop the flow from turning on, or without delete rights', async () => {
+        expect((await broken(true, { references: [uses('gone')] })).plan.items[0].status).toBe('Blocked');
+        const t = await broken();
+        t.gateway.canDeleteRegistration.mockResolvedValue(false);
+        await t.check();
+        expect(t.plan.items[0].status).toBe('Blocked');
+    });
+    it('turns the flow on again when the registration can not be removed', async () => {
+        const t = await broken();
+        t.gateway.deleteRegistration.mockRejectedValue(new Error('denied'));
+        const result = await t.run();
+        expect(result).toMatchObject({ status: 'Failed', observed: 'On' });
+        expect(result.message).toContain('denied');
+        expect(t.states.get(t.f.workflowId)).toBe('On');
+    });
+    it('says loudly when the flow stays off', async () => {
+        const t = await broken(false);
+        t.gateway.setFlowState.mockImplementation(async (id, s) => {
+            if (s === 'On') throw new Error('0x1: no');
+            t.states.set(id, s);
+        });
+        expect(await t.run()).toMatchObject({ status: 'Failed', observed: 'Off', message: expect.stringContaining('THE FLOW IS OFF') });
+    });
+    it('touches nothing in another environment when the connection is switched halfway', async () => {
+        const t = await broken();
+        t.gateway.setFlowState.mockImplementation(async (id, s) => {
+            t.log.push(s);
+            t.states.set(id, s);
+        });
+        t.gateway.organizationId.mockResolvedValueOnce('org-1').mockResolvedValueOnce('org-1').mockResolvedValue('org-2');
+        const result = await t.run();
+        expect(t.log).toEqual(['Off']);
+        expect(result.status).toBe('Failed');
+        expect(result.message).toContain('THE FLOW IS OFF');
+    });
+    it('is uncertain while the new registration is missing, and can not be rolled back', async () => {
+        const t = await broken(false);
+        t.gateway.registrations.mockResolvedValue([]);
+        expect((await t.run()).status).toBe('Uncertain');
+        const ok = await broken();
+        expect(planRollback(await execute(ok.plan, all(ok.plan), ok.gateway, options())).items).toEqual([]);
+    });
+    it('only offers flows that are on and have a registration problem', () => {
+        const [good, off, missing] = [triggerFlow(), triggerFlow({ state: 'Off' }), triggerFlow()];
+        const s = snapshot([good, off, missing], findings([good, off, missing], [], [registration(good)]));
+        expect(flowsWithTriggerProblem(s)).toEqual([missing]);
+    });
+});
+
 describe('Dataverse gateway', () => {
     const id = guid();
     const host = () => ({
@@ -216,6 +318,7 @@ describe('Dataverse gateway', () => {
         queryData: vi.fn(async (q: string) => (q === 'WhoAmI()' ? { OrganizationId: id, UserId: id } : { AccessRights: 'ReadAccess, WriteAccess' }) as never),
         getEntityMetadata: vi.fn(),
         update: vi.fn(async () => undefined),
+        delete: vi.fn(async () => undefined),
     });
     it('writes only the state of a flow or the connection of a reference', async () => {
         const h = host();

@@ -103,8 +103,9 @@ describe('row counts', () => {
 it('only the gateway can write to Dataverse', () => {
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
     const sources = files('src').filter((f) => f.endsWith('.ts')).map((f) => ({ name: f, text: readFileSync(f, 'utf8') }));
-    const writers = sources.filter((f) => /(?:host|dataverse\(\)|dataverseAPI)\.(create|update|delete|execute|executeBatch|executeTransaction|createMultiple|updateMultiple|associate|disassociate)\(/.test(f.text.replaceAll('dataverse().update(...args)', '')));
+    const writers = sources.filter((f) => /(?:host|dataverse\(\)|dataverseAPI)\.(create|update|delete|execute|executeBatch|executeTransaction|createMultiple|updateMultiple|associate|disassociate)\(/.test(f.text.replaceAll(/dataverse\(\)\.(update|delete)\(\.\.\.args\)/g, '')));
     expect(writers.map((f) => f.name)).toEqual([join('src', 'dataverse', 'gateway.ts')]);
     expect(writers[0].text.match(/host\.update\(/g)).toHaveLength(2);
+    expect(writers[0].text.match(/host\.delete\(.*/g)).toEqual(["host.delete('callbackregistration', guid(id)),"]);
     expect(sources.flatMap((f) => f.text.match(/(?<!typeof )window\.dataverseAPI/g) ?? [])).toHaveLength(1);
 });

@@ -1,4 +1,4 @@
-import { describeItem, type CheckOutcome, type Execution, type ItemStatus, type RepairItem, type RepairPlan, type ResultStatus } from '../core/repair';
+import { describeItem, isReversible, type CheckOutcome, type Execution, type ItemStatus, type RepairItem, type RepairPlan, type ResultStatus } from '../core/repair';
 import { badge, formatDate, h } from './dom';
 import { button, section } from './views';
 
@@ -32,7 +32,7 @@ export function repairView(plan: RepairPlan | null, executions: Execution[], a: 
 const intro = (a: RepairActions): HTMLElement =>
     section(
         'Make a change',
-        h('p', { class: 'note' }, 'Turn flows on or off from the Flows tab, or give a connection reference another connection from the Connections tab. Each change is checked against live data first, and nothing happens until you approve it here.'),
+        h('p', { class: 'note' }, 'Turn flows on or off from the Flows tab, give a connection reference another connection from the Connections tab, or repair triggers from the Triggers tab. Each change is checked against live data first, and nothing happens until you approve it here.'),
         !a.repairMode && h('div', { class: 'actions spaced' }, button('Turn on repair mode...', a.enableRepair)),
     );
 
@@ -98,7 +98,7 @@ function planSection(plan: RepairPlan, a: RepairActions): HTMLElement {
 
 function executionSection(e: Execution, a: RepairActions): HTMLElement {
     const count = (status: ResultStatus): number => e.items.filter((i) => i.status === status).length;
-    const reversible = e.items.some((i) => i.status === 'Succeeded' && (i.action !== 'Rebind' || i.before !== ''));
+    const reversible = e.items.some(isReversible);
     return section(
         `Result: ${count('Succeeded')} succeeded, ${count('Failed')} failed, ${count('Uncertain')} uncertain, ${count('Skipped')} skipped`,
         h('p', { class: 'muted' }, `${e.environmentName}, ${formatDate(new Date(e.completedUtc))}, by ${e.executedBy}. Results are kept until you close the tool, so save a report if you need one.`),

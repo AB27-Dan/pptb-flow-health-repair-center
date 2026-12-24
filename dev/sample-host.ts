@@ -80,6 +80,9 @@ const owned = (n: number): Row => ({
 
 /** Changes made while trying out repair mode, kept until the page is reloaded. */
 const changes = new Map<string, Row>();
+const deleted = new Set<string>();
+/** Flows turned on again: they get a new trigger registration if the old one is gone. */
+const renewed = new Set<string>();
 
 const tables: Record<string, () => Row[]> = {
     solution: () => [{ solutionid: id(800), uniquename: 'SampleSolution', friendlyname: 'Sample solution', version: '1.0.0.0', ismanaged: false }],
@@ -104,9 +107,9 @@ const tables: Record<string, () => Row[]> = {
     ],
     callbackregistration: () =>
         FLOWS.flatMap((f, i) =>
-            f.registrationOwner === undefined
+            (f.registrationOwner === undefined || deleted.has(id(600 + i))) && !renewed.has(id(i + 1))
                 ? []
-                : [{ callbackregistrationid: id(600 + i), name: `${id(i + 1)}:MTA`, entityname: f.table, sdkmessagename: 'Create', scope: 4, modifiedon: ago(60), ...owned(f.registrationOwner) }],
+                : [{ callbackregistrationid: renewed.has(id(i + 1)) && (f.registrationOwner === undefined || deleted.has(id(600 + i))) ? id(650 + i) : id(600 + i), name: `${id(i + 1)}:MTA`, entityname: f.table, sdkmessagename: 'Create', scope: 4, modifiedon: ago(60), ...owned(renewed.has(id(i + 1)) ? 0 : (f.registrationOwner ?? 0)) }],
         ),
     systemuser: () => USERS,
     flowrun: () =>
@@ -138,14 +141,19 @@ export function install(): void {
             },
             queryData: async (query: string) => {
                 await wait();
-                if (query === 'WhoAmI()') return { OrganizationId: id(1000), UserId: id(903) };
-                if (query.includes('RetrievePrincipalAccess')) return { AccessRights: 'ReadAccess, WriteAccess' };
+                if (query === 'WhoAmI()') return { OrganizationId: id(1000), UserId: id(new URLSearchParams(location.search).has('admin') ? 903 : 901) };
+                if (query.includes('RetrievePrincipalAccess')) return { AccessRights: 'ReadAccess, WriteAccess, DeleteAccess' };
                 return query.startsWith('RetrieveCurrentOrganization') ? { Detail: { EnvironmentId: 'sample-environment' } } : { value: [{ rowcount: 312 }] };
+            },
+            delete: async (_table: string, key: string) => {
+                await wait();
+                deleted.add(key);
             },
             update: async (_table: string, key: string, values: Row) => {
                 await wait();
                 if (FLOWS[Number(key.slice(-12)) - 1]?.name.startsWith('DEPRECATED')) throw new Error('0x80060467: The flow could not be turned on because its connection is not valid.');
                 changes.set(key, { ...changes.get(key), ...values });
+                if (values.statecode === 1) renewed.add(key);
             },
             getEntityMetadata: async (name: string) => ({ EntitySetName: `${name}s`, PrimaryIdAttribute: `${name}id` }),
         },

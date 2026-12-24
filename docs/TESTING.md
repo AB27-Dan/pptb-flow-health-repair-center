@@ -47,3 +47,14 @@ Use flows made for testing, in a non-production environment.
 | 27 | Use an audit as the baseline, connect to another environment and run the audit there | Known differences appear; connection IDs are not listed |
 | 28 | Export a snapshot, restart ToolBox and choose the file as the baseline | Same result as 27 |
 | 29 | Choose another JSON file as the baseline | Clear message; nothing changes |
+
+## Trigger repair
+
+Use a test flow with a Dataverse trigger.
+
+| # | Step | Expected |
+|---|---|---|
+| 30 | Choose **Repair trigger** as an unlicensed or administrative account | Blocked: the new trigger would have the same problem |
+| 31 | Repair the trigger as an active, licensed account | Succeeded; the Triggers tab shows one registration, owned by that account |
+| 32 | Create a row that should start the flow | The flow runs once |
+| 33 | Repair a flow whose old registration owner is enabled but unlicensed | The old registration is gone |

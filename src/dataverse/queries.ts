@@ -147,7 +147,7 @@ export async function getConnectionReferences(host: ReadOnlyHost, signal: AbortS
 }
 
 /** Active trigger registrations with their owners. The callback URL column is never requested. */
-export async function getTriggerRegistrations(host: ReadOnlyHost, signal: AbortSignal): Promise<TriggerRegistration[]> {
+export async function getTriggerRegistrations(host: ReadOnlyHost, signal: AbortSignal, workflowId?: string): Promise<TriggerRegistration[]> {
     const { rows } = await fetchAll(
         host,
         `<entity name='callbackregistration'>${attributes(
@@ -161,7 +161,7 @@ export async function getTriggerRegistrations(host: ReadOnlyHost, signal: AbortS
             'createdon',
             'modifiedon',
             'ownerid',
-        )}<filter><condition attribute='softdeletestatus' operator='eq' value='0' /></filter><order attribute='entityname' /><order attribute='modifiedon' descending='true' /></entity>`,
+        )}<filter><condition attribute='softdeletestatus' operator='eq' value='0' />${workflowId ? `<condition attribute='name' operator='like' value='${xml(workflowId)}%' />` : ''}</filter><order attribute='entityname' /><order attribute='modifiedon' descending='true' /></entity>`,
         { signal },
     );
     const ownerIds = [...new Set(rows.map((r) => toGuid(r._ownerid_value)).filter((id): id is string => id !== null))];

@@ -15,7 +15,7 @@ By **Abhishek Bhansali**, [365solution](https://www.365solution.dk/).
 | Flows | Every flow with its owner, solutions, connectors, trigger, filters and findings. |
 | Connections | Every connection reference, whether its connection works (when that can be checked), and which flows use it. |
 | Compare | Differences in flows and connection references between two environments, such as UAT and production. |
-| Repair | Turn flows on or off in bulk, or give a connection reference another connection. |
+| Repair | Turn flows on or off in bulk, give a connection reference another connection, or repair a flow's trigger. |
 | Triggers | The hidden Dataverse registration behind each "When a row is added, modified or deleted" trigger, and whether its owner is disabled or unlicensed. |
 
 Export findings and flow inventory as CSV, or the whole audit as JSON. Exports never contain flow definitions, tokens or callback URLs.
@@ -42,7 +42,7 @@ Snapshots from the XrmToolBox edition can't be read.
 ## How changes are made
 
 1. Turn on **repair mode**. It goes off again when you switch connection.
-2. Tick flows in the Flows tab, or choose **Change connection** in the Connections tab.
+2. Tick flows in the Flows tab, choose **Change connection** in the Connections tab, or choose **Repair trigger** in the Triggers tab.
 3. The tool checks every change against live data. A change is blocked if the environment is different, the record changed since the audit, you have no write access, or a flow has a High or Critical finding.
 4. Tick the changes you approve and confirm the environment. Nothing is ticked for you.
 5. Changes run one at a time. Each is written once, never retried, and read back. If the outcome is unclear it is reported as **Uncertain**.
@@ -50,7 +50,9 @@ Snapshots from the XrmToolBox edition can't be read.
 
 Child flows are turned on before the flows that call them, and turned off after them. Whoever turns a flow on becomes the owner of its Dataverse trigger, so the tool warns when that account is unlicensed or administrative.
 
-The tool can only change a flow's on/off state and the connection of a connection reference. It never edits flow definitions or deletes trigger registrations.
+**Repairing a trigger** turns the flow off, deletes the old trigger registrations of that flow if they are still there, and turns the flow on again. The new registration belongs to the account you use, so the repair is blocked for an unlicensed or administrative account. Changes made to rows while the flow is off don't start it, and a trigger repair can't be rolled back. If a step fails, the tool tries to turn the flow on again and says so if it is still off.
+
+The tool can only change a flow's on/off state, the connection of a connection reference, and a flow's trigger registration. It never edits flow definitions.
 
 ## How it differs from other tools
 

@@ -2,7 +2,7 @@ import type { AttentionItem } from '../core/attention';
 import { explainError } from '../core/errors';
 import { findConnection, healthOf, type HealthState } from '../core/health';
 import { SEVERITY_RANK, connectorName, messageName, ownerState, scopeName, isUnlicensedOrAdministrative, type AuditSnapshot, type ConnectionReference, type Dashboard, type Finding, type Flow, type RunFailure, type Severity, type TriggerRegistration } from '../core/models';
-import { flowsUsing } from '../core/repair';
+import { flowsUsing, flowsWithTriggerProblem } from '../core/repair';
 import { worstByFlow } from '../core/report';
 import { successRate } from '../core/stats';
 import { failingFlows, runsChart } from './charts';
@@ -21,6 +21,7 @@ export interface Actions {
     ticked: Set<string>;
     planFlows: (flows: Flow[], desired: 'On' | 'Off') => void;
     planRebind: (reference: ConnectionReference) => void;
+    planTriggers: (flows: Flow[]) => void;
 }
 
 export const section = (title: string, ...children: Child[]): HTMLElement => h('section', { class: 'card' }, h('h2', {}, title), ...children);
@@ -377,10 +378,20 @@ export function triggersView(audit: AuditSnapshot, actions: Actions): HTMLElemen
         return l === 'OK' ? -1 : SEVERITY_RANK[l];
     };
     rows.sort((a, b) => rank(b) - rank(a));
+    const broken = flowsWithTriggerProblem(audit);
+    const repairButton = (label: string, target: Flow[]): HTMLElement =>
+        actions.repairMode ? h('button', { type: 'button', disabled: actions.busy, onClick: () => actions.planTriggers(target) }, label) : button('Turn on repair mode to repair it', actions.enableRepair);
 
     return h(
         'div',
         { class: 'fill' },
+        broken.length > 0 &&
+            h(
+                'div',
+                { class: 'toolbar' },
+                actions.repairMode ? repairButton(`Repair ${broken.length} trigger${broken.length === 1 ? '' : 's'}...`, broken) : button('Turn on repair mode...', actions.enableRepair),
+                h('span', {}, `${broken.length} flow${broken.length === 1 ? ' has' : 's have'} a trigger that can be repaired. You approve each one separately.`),
+            ),
         h('p', { class: 'muted note' }, 'Each Dataverse trigger has a hidden registration owned by whoever turned the flow on. If that account is disabled or unlicensed, the flow can stay On and never run. Search by owner when someone leaves.'),
         masterDetail<TriggerRow>({
             label: 'triggers',
@@ -413,7 +424,7 @@ export function triggersView(audit: AuditSnapshot, actions: Actions): HTMLElemen
                         ['Column filter', r.registration?.filteringAttributes ?? r.flow?.trigger?.filteringAttributes],
                         ['Registration ID', id],
                     ]),
-                    h('div', { class: 'actions' }, r.flow && button('Open in Power Automate', () => actions.openFlow(r.flow!.workflowId)), id && button('Copy registration ID', () => actions.copy(id))),
+                    h('div', { class: 'actions' }, r.flow && broken.includes(r.flow) && repairButton('Repair trigger...', [r.flow]), r.flow && button('Open in Power Automate', () => actions.openFlow(r.flow!.workflowId)), id && button('Copy registration ID', () => actions.copy(id))),
                     ...findings.map((f) => findingDetail(f, actions, false)),
                 );
             },
