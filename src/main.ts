@@ -382,6 +382,7 @@ function header(): HTMLElement {
         h(
             'div',
             { class: 'title' },
+            h('img', { class: 'logo', src: './icons/icon.svg', alt: '', width: '32', height: '32' }),
             h('h1', {}, 'Flow Health & Repair Center'),
             websiteLink('by 365solution'),
             connection ? h('span', { class: `environment environment-${connection.environment.toLowerCase()}`, title: connection.url }, `${connection.name} (${connection.environment})`) : h('span', { class: 'muted' }, 'Not connected'),
