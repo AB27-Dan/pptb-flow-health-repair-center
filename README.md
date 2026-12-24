@@ -39,6 +39,18 @@ Export findings and flow inventory as CSV, or the whole audit as JSON. Exports n
 
 Snapshots from the XrmToolBox edition can't be read.
 
+## What this tool changes
+
+Opening the tool, loading the dashboard and running an audit never change anything. These are the only changes it can make, and only after you turn on repair mode, approve each one and confirm the environment:
+
+| Change | What is written | Way back |
+|---|---|---|
+| Turn flows on or off | The state of the flow | Plan a rollback |
+| Change a connection | The connection of a connection reference. All flows that use it are affected | Plan a rollback, if the reference had a connection before |
+| Repair a trigger | Turns the flow off, **deletes** its old trigger registrations if they are still there, and turns it on | None. The new registration belongs to your account |
+
+Before you approve, the plan lists every affected flow or connection reference with the result of its checks.
+
 ## How changes are made
 
 1. Turn on **repair mode**. It goes off again when you switch connection.
