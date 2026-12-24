@@ -173,6 +173,16 @@ async function openFlow(workflowId: string): Promise<void> {
     }
 }
 
+/** ToolBox blocks ordinary links, so the website opens through its API. */
+async function openWebsite(): Promise<void> {
+    try {
+        await window.toolboxAPI.utils.openInConnectionBrowser(__TOOL_WEBSITE__);
+    } catch {
+        await notify('Could not open the website', __TOOL_WEBSITE__, 'warning');
+    }
+}
+const websiteLink = (label: string): HTMLElement => h('button', { type: 'button', class: 'link', title: __TOOL_WEBSITE__, onClick: () => void openWebsite() }, label);
+
 // ---- Changes
 
 async function enableRepair(): Promise<void> {
@@ -373,6 +383,7 @@ function header(): HTMLElement {
             'div',
             { class: 'title' },
             h('h1', {}, 'Flow Health & Repair Center'),
+            websiteLink('by 365solution'),
             connection ? h('span', { class: `environment environment-${connection.environment.toLowerCase()}`, title: connection.url }, `${connection.name} (${connection.environment})`) : h('span', { class: 'muted' }, 'Not connected'),
             h('span', { class: `read-only ${state.repairMode ? 'repair-on' : ''}` }, state.repairMode ? 'Repair mode' : 'Read-only'),
             connection && !state.repairMode && h('button', { type: 'button', onClick: actions.enableRepair }, 'Turn on repair mode...'),
@@ -506,7 +517,12 @@ function render(): void {
         ...(state.error ? [h('div', { class: 'error', role: 'alert' }, h('strong', {}, 'Something went wrong. '), state.error)] : []),
         tabs(),
         content,
-        h('footer', { class: 'muted' }, `Version ${__TOOL_VERSION__}`, state.dashboard ? `. Dashboard loaded ${formatDate(state.dashboard.refreshed)}` : ''),
+        h(
+            'footer',
+            { class: 'muted' },
+            h('span', {}, `Version ${__TOOL_VERSION__}`, state.dashboard ? `. Dashboard loaded ${formatDate(state.dashboard.refreshed)}` : ''),
+            h('span', {}, `By ${__TOOL_AUTHOR__}, `, websiteLink(new URL(__TOOL_WEBSITE__).host)),
+        ),
     );
 }
 

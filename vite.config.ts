@@ -21,7 +21,7 @@ function classicScript(): Plugin {
 export default defineConfig({
     root: 'src',
     base: './',
-    define: { __TOOL_VERSION__: JSON.stringify(pkg.version) },
+    define: { __TOOL_VERSION__: JSON.stringify(pkg.version), __TOOL_AUTHOR__: JSON.stringify(pkg.author), __TOOL_WEBSITE__: JSON.stringify(pkg.configurations.website) },
     plugins: [classicScript()],
     build: {
         outDir: '../dist',
