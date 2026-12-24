@@ -56,7 +56,7 @@ describe('planning', () => {
     it('offers other connections of the same connector', () => {
         const target = reference('target', { connectionId: 'broken' });
         const refs = [target, reference('a', { connectionId: 'good' }), reference('b', { connectionId: 'GOOD' }), reference('c', { connectionId: 'broken' }), reference('d', { connectionId: 'sql', connectorId: '/apis/shared_sql' }), reference('e', { connectionId: null })];
-        expect(rebindCandidates(audited([], refs), target)).toEqual([{ connectionId: 'good', usedBy: ['a', 'b'] }]);
+        expect(rebindCandidates(audited([], refs), target)).toEqual([{ connectionId: 'good', displayName: null, usedBy: ['a', 'b'], health: 'NotChecked' }]);
     });
 });
 

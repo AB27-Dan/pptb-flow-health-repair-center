@@ -1,5 +1,6 @@
 import type { AttentionItem } from '../core/attention';
 import { explainError } from '../core/errors';
+import { findConnection, healthOf, type HealthState } from '../core/health';
 import { SEVERITY_RANK, connectorName, messageName, ownerState, scopeName, isUnlicensedOrAdministrative, type AuditSnapshot, type ConnectionReference, type Dashboard, type Finding, type Flow, type RunFailure, type Severity, type TriggerRegistration } from '../core/models';
 import { flowsUsing } from '../core/repair';
 import { worstByFlow } from '../core/report';
@@ -196,7 +197,7 @@ export function findingsView(audit: AuditSnapshot, actions: Actions): HTMLElemen
             }),
         );
     draw();
-    return h('div', { class: 'fill' }, h('p', { class: 'muted note' }, `Connection sign-in: ${audit.connectionHealthNote} Triggers: ${audit.triggersNote}`), holder);
+    return h('div', { class: 'fill' }, h('p', { class: 'muted note' }, `Connection sign-in: ${audit.connectionHealth.note} Triggers: ${audit.triggersNote}`), holder);
 }
 
 const STATUS_TEXT = { Confirmed: 'Confirmed by data the tool read', Unverified: 'Likely, but not fully proven', NotChecked: 'Could not be checked' } as const;
@@ -294,7 +295,7 @@ function flowTable(audit: AuditSnapshot, actions: Actions, selected: string | nu
                 ]),
                 f.references.length > 0 &&
                     h('div', { class: 'block' }, h('h4', {}, 'Connectors'), h('ul', {}, ...f.references.map((r) => h('li', {}, `${r.apiName ?? r.definitionKey}: ${r.connectionReferenceLogicalName ?? (r.kind === 'EmbeddedConnection' ? 'embedded connection' : 'not recognised')}`)))),
-                h('h4', {}, findings.length > 0 ? `Findings (${findings.length})` : 'No audit findings. Run results are on the Dashboard; connection sign-in was not checked.'),
+                h('h4', {}, findings.length > 0 ? `Findings (${findings.length})` : 'No audit findings. Run results are on the Dashboard.'),
                 ...findings.map((x) => findingDetail(x, actions, false)),
             );
         },
@@ -306,13 +307,15 @@ function flowTable(audit: AuditSnapshot, actions: Actions, selected: string | nu
 export function connectionsView(audit: AuditSnapshot, actions: Actions): HTMLElement {
     const rows = audit.connectionReferences.map((reference) => ({ reference, flows: flowsUsing(audit, reference.logicalName) }));
     type Row = (typeof rows)[number];
-    const status = (r: Row): [string, string] => (!r.reference.connectionId?.trim() ? [r.flows.length > 0 ? 'High' : 'Info', 'No connection'] : !r.reference.isActive ? ['High', 'Inactive'] : ['None', 'Has a connection']);
-    const rank = (r: Row): number => ({ High: 0, Info: 1, None: 2 })[status(r)[0]]!;
+    const states: Record<HealthState, [string, string]> = { Connected: ['OK', 'Working'], Error: ['Critical', 'Not working'], NoStatus: ['Unknown', 'Status unknown'], NotVisible: ['Unknown', 'Not visible to you'], NotChecked: ['None', 'Has a connection'] };
+    const status = (r: Row): [string, string] =>
+        !r.reference.connectionId?.trim() ? [r.flows.length > 0 ? 'High' : 'Info', 'No connection'] : !r.reference.isActive ? ['High', 'Inactive'] : states[healthOf(audit.connectionHealth, r.reference.connectionId)];
+    const rank = (r: Row): number => ['Critical', 'High', 'Unknown', 'Info', 'None', 'OK'].indexOf(status(r)[0]);
     rows.sort((a, b) => rank(a) - rank(b) || b.flows.length - a.flows.length || a.reference.logicalName.localeCompare(b.reference.logicalName));
     return h(
         'div',
         { class: 'fill' },
-        h('p', { class: 'muted note' }, 'Every connection reference in the environment, with the audited flows that use it. Whether a connection still signs in is not checked.'),
+        h('p', { class: 'muted note' }, 'Every connection reference in the environment, with the audited flows that use it.', ` Connection sign-in: ${audit.connectionHealth.note}`),
         masterDetail<Row>({
             label: 'connection references',
             rows,
@@ -335,6 +338,8 @@ export function connectionsView(audit: AuditSnapshot, actions: Actions): HTMLEle
                         ['Logical name', r.reference.logicalName],
                         ['Connector', connectorName(r.reference.connectorId)],
                         ['Connection', r.reference.connectionId],
+                        ['Connection name', findConnection(audit.connectionHealth, r.reference.connectionId)?.displayName],
+                        ['Error', findConnection(audit.connectionHealth, r.reference.connectionId)?.detail],
                         ['Managed', r.reference.isManaged ? 'Yes' : 'No'],
                         ['Changed', formatDate(r.reference.modifiedOn)],
                     ]),

@@ -22,7 +22,7 @@ export interface AttentionItem extends Problem {
     otherProblems: string[];
 }
 
-const CONNECTION_RULES = new Set(['FHRC001', 'FHRC002', 'FHRC003', 'FHRC014']);
+const CONNECTION_RULES = new Set(['FHRC001', 'FHRC002', 'FHRC003', 'FHRC004', 'FHRC014']);
 const TRIGGER_RULES = new Set(['FHRC016', 'FHRC017', 'FHRC018', 'FHRC021']);
 const TURN_ON_DLP = 'Check the data policies in the Power Platform admin center, or remove the blocked connector from the flow, then turn it on.';
 

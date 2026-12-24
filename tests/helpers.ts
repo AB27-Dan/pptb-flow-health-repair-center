@@ -1,5 +1,6 @@
 import { runAudit } from '../src/core/audit';
 import type { AuditSnapshot, ConnectionReference, Dashboard, DashboardFlow, Finding, Flow, FlowReferenceUsage, TriggerRegistration } from '../src/core/models';
+import { NOT_CHECKED } from '../src/core/health';
 import { AuditContext } from '../src/core/rules';
 import { buildStatistics } from '../src/core/stats';
 
@@ -86,7 +87,7 @@ export const snapshot = (flows: Flow[], found: Finding[]): AuditSnapshot => ({
     scopeDescription: 'All cloud flows',
     solutionId: null,
     toolVersion: 'test',
-    connectionHealthNote: '',
+    connectionHealth: NOT_CHECKED,
     triggersChecked: true,
     triggersNote: '',
     flows,

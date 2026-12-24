@@ -2,7 +2,7 @@
 
 A [Power Platform ToolBox](https://www.powerplatformtoolbox.com/) tool that explains why Power Automate cloud flows fail, stop, or never start.
 
-It starts **read-only**. Nothing changes unless you turn on repair mode, tick each change and confirm the environment. Environment compare is planned.
+It starts **read-only**. Nothing changes unless you turn on repair mode, tick each change and confirm the environment.
 
 By **Abhishek Bhansali**, [365solution](https://www.365solution.dk/).
 
@@ -13,7 +13,8 @@ By **Abhishek Bhansali**, [365solution](https://www.365solution.dk/).
 | Dashboard | One line that says how many flows need attention, then one row per flow: what is wrong and what to do. Finds flows suspended by a data policy (DLP), turned off after failures, failing now, or On but not triggering. |
 | Findings | Results of the audit rules below, each with evidence and a recommended action. |
 | Flows | Every flow with its owner, solutions, connectors, trigger, filters and findings. |
-| Connections | Every connection reference, whether it has a connection, and which flows use it. |
+| Connections | Every connection reference, whether its connection works (when that can be checked), and which flows use it. |
+| Compare | Differences in flows and connection references between two environments, such as UAT and production. |
 | Repair | Turn flows on or off in bulk, or give a connection reference another connection. |
 | Triggers | The hidden Dataverse registration behind each "When a row is added, modified or deleted" trigger, and whether its owner is disabled or unlicensed. |
 
@@ -23,6 +24,20 @@ Export findings and flow inventory as CSV, or the whole audit as JSON. Exports n
 
 1. Connect to a Dataverse environment in Power Platform ToolBox and open the tool. The dashboard loads by itself.
 2. Click **Run audit** to add connection reference and trigger checks.
+
+## Check connection sign-in (optional)
+
+1. In Microsoft Entra, register an app for ToolBox and give it the delegated Power Platform API permission `Connectivity.Connections.Read`.
+2. In ToolBox, edit the connection, enter the app's client ID and turn on Power Platform API access.
+3. Run the audit. The Connections tab says how many connections were checked.
+
+## Compare two environments
+
+1. Run the audit in the first environment. In the Compare tab, use it as the baseline. You can also export it as an audit snapshot (JSON) and choose that file later.
+2. Connect the tool to the second environment and run the audit with the same scope.
+3. Open the Compare tab. Connection IDs are never compared, because they always differ.
+
+Snapshots from the XrmToolBox edition can't be read.
 
 ## How changes are made
 
@@ -53,10 +68,13 @@ Rule numbers match the XrmToolBox edition.
 | FHRC001 | Flow uses a connection reference that does not exist | Critical |
 | FHRC002 | Connection reference has no connection | High |
 | FHRC003 | Reference is for a different connector than the flow expects | High |
+| FHRC004 | Connection reports a sign-in or other error | Critical |
 | FHRC005 | Flow is suspended / off | Warning / Info |
 | FHRC006 | Flow owner is a disabled user | Warning |
+| FHRC007 | Differs from the baseline (Compare tab only) | varies |
 | FHRC008 | Connection reference not used by any cloud flow (all-flows scope only) | Info |
 | FHRC009 | Flow definition missing or unreadable | Warning |
+| FHRC010 | Connection could not be checked | Unknown |
 | FHRC013 | Embedded connection instead of a connection reference | Warning |
 | FHRC014 | Connection reference is inactive | High |
 | FHRC015 | Connector entry the tool does not recognise | Unknown |
@@ -79,12 +97,12 @@ Rule numbers match the XrmToolBox edition.
 
 Turning flows on or off also needs write access to Process, and changing a connection needs write access to Connection Reference and access to the connection itself.
 
-If something can't be read, the rest still works and the tool says what was skipped. The tool only talks to Dataverse, through ToolBox. It sends no data anywhere else.
+If something can't be read, the rest still works and the tool says what was skipped. The tool only talks to Dataverse and, if you turn it on, the Power Platform API, both through ToolBox. It sends no data anywhere else.
 
 ## Known limitations
 
-- It does not check whether each connection still signs in. An expired connection shows up once runs start to fail.
-- When you change a connection, you can only choose connections that other references already use.
+- Connection sign-in is only checked when Power Platform API access is on, and only if Microsoft's service returns a status. Its documentation does not promise one. Without it the tool says "not checked", and an expired connection shows up once runs start to fail.
+- The list of connections is the one your own account can see, also when ToolBox impersonates another user.
 - Run history comes from the Dataverse FlowRun table. That covers solution flows only, keeps 28 days by default, and can be turned off for an environment.
 - At most 50,000 runs are read. Beyond that, counts are marked as a lower bound.
 

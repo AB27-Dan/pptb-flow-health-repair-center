@@ -1,23 +1,28 @@
 import { buildAttention } from './core/attention';
+import { readSnapshot, type Baseline } from './core/compare';
+import type { HealthState } from './core/health';
 import type { AuditSnapshot, ConnectionReference, Dashboard, Solution } from './core/models';
 import { createPlan, decide, execute, planFlowStates, planRebind, planRollback, preflight, rebindCandidates, type Execution, type RepairPlan } from './core/repair';
-import { executionCsv, findingsCsv, inventoryCsv, snapshotJson } from './core/report';
+import { differencesCsv, executionCsv, findingsCsv, inventoryCsv, snapshotJson } from './core/report';
 import { CancelledError, throwIfCancelled, type ReadOnlyHost } from './dataverse/client';
+import { readConnectionHealth } from './dataverse/connections';
 import { dataverseGateway } from './dataverse/gateway';
 import { getEnvironmentId, getSolutions } from './dataverse/queries';
 import { audit as runAuditOn, loadDashboard, type Progress } from './dataverse/services';
+import { compareView, type CompareActions } from './ui/compare-view';
 import { ask } from './ui/dialog';
 import { formatDate, h } from './ui/dom';
 import { repairView, type RepairActions } from './ui/repair-view';
 import { connectionsView, dashboardView, findingsView, flowsView, needsAudit, triggersView, type Actions } from './ui/views';
 
-type Tab = 'dashboard' | 'findings' | 'flows' | 'connections' | 'triggers' | 'repair';
+type Tab = 'dashboard' | 'findings' | 'flows' | 'connections' | 'triggers' | 'compare' | 'repair';
 const TABS: [Tab, string][] = [
     ['dashboard', 'Dashboard'],
     ['findings', 'Findings'],
     ['flows', 'Flows'],
     ['connections', 'Connections'],
     ['triggers', 'Triggers'],
+    ['compare', 'Compare'],
     ['repair', 'Repair'],
 ];
 
@@ -35,6 +40,8 @@ const state = {
     job: null as AbortController | null,
     /** Off until the user turns it on, and off again after every connection change. */
     repairMode: false,
+    /** Kept when the connection changes: comparing environments is the point. */
+    baseline: null as Baseline | null,
     plan: null as RepairPlan | null,
     approved: new Set<string>(),
     ticked: new Set<string>(),
@@ -130,7 +137,14 @@ const audit = (): Promise<void> =>
     run(async (signal, progress) => {
         const { connection, solution } = state;
         if (!connection) return;
-        const snapshot = await runAuditOn(host(), { environmentName: connection.name, environmentUrl: connection.url, toolVersion: __TOOL_VERSION__, solution }, signal, (p, t) => progress(p * 0.7, t));
+        const request = {
+            environmentName: connection.name,
+            environmentUrl: connection.url,
+            toolVersion: __TOOL_VERSION__,
+            solution,
+            readHealth: () => readConnectionHealth(connection, state.environmentId, window.powerplatformAPI as PowerPlatformAPI.API | undefined),
+        };
+        const snapshot = await runAuditOn(host(), request, signal, (p, t) => progress(p * 0.7, t));
         throwIfCancelled(signal);
         state.audit = snapshot;
         render();
@@ -186,18 +200,20 @@ async function openPlan(plan: RepairPlan): Promise<void> {
     });
 }
 
+const HEALTH_LABEL: Record<HealthState, string> = { Connected: 'Working', Error: 'Not working', NoStatus: 'Not checked', NotVisible: 'Not checked', NotChecked: 'Not checked' };
+
 async function chooseConnection(reference: ConnectionReference): Promise<void> {
     const snapshot = state.audit;
     if (!snapshot) return;
     const candidates = rebindCandidates(snapshot, reference);
     if (candidates.length === 0) {
-        await notify('No other connection found', 'No other connection reference in this environment uses a connection for this connector. Create or share one in Power Automate, then use it in a connection reference.', 'info');
+        await notify('No other connection found', 'The tool knows no other connection for this connector. Create one in Power Automate, use it in a connection reference, and run the audit again.', 'info');
         return;
     }
-    const select = h('select', { 'aria-label': 'New connection' }, ...candidates.map((c, i) => h('option', { value: String(i) }, `${c.connectionId} (used by ${c.usedBy.slice(0, 3).join(', ')}${c.usedBy.length > 3 ? ` and ${c.usedBy.length - 3} more` : ''})`)));
+    const select = h('select', { 'aria-label': 'New connection' }, ...candidates.map((c, i) => h('option', { value: String(i) }, `${HEALTH_LABEL[c.health]}: ${c.displayName ? `${c.displayName}, ` : ''}${c.connectionId} (${c.usedBy.length > 0 ? `used by ${c.usedBy.slice(0, 3).join(', ')}${c.usedBy.length > 3 ? ` and ${c.usedBy.length - 3} more` : ''}` : 'not used by a reference'})`)));
     const yes = await ask(
         'Change connection',
-        [h('p', {}, `Choose another connection for '${reference.logicalName}'. All flows that use this reference are affected.`), select, h('p', { class: 'muted spaced' }, 'The list holds connections that other references already use. Whether they still sign in is not checked.')],
+        [h('p', {}, `Choose another connection for '${reference.logicalName}'. All flows that use this reference are affected.`), select, h('p', { class: 'muted spaced' }, '"Not checked" means the tool does not know whether the connection still signs in.')],
         'Add to plan and check',
     );
     if (yes && state.audit === snapshot) await openPlan(createPlan(snapshot, [planRebind(snapshot, reference, candidates[Number(select.value)])]));
@@ -264,6 +280,34 @@ const repairActions = (): RepairActions => ({
     },
     rollback: (execution) => void openPlan(planRollback(execution)),
     save: (e, format) => void saveText(`flow-health-changes-${stamp(e.startedUtc)}.${format}`, format === 'csv' ? executionCsv(e) : JSON.stringify(e, null, 2)),
+});
+
+async function chooseBaseline(): Promise<void> {
+    try {
+        const path = await window.toolboxAPI.fileSystem.selectPath({ type: 'file', title: 'Choose an audit snapshot', filters: [{ name: 'Audit snapshot', extensions: ['json'] }] });
+        if (!path) return;
+        state.baseline = readSnapshot(await window.toolboxAPI.fileSystem.readText(path));
+        render();
+    } catch (e) {
+        await notify('Could not use this file', message(e), 'error');
+    }
+}
+
+const compareActions = (): CompareActions => ({
+    busy: state.job !== null,
+    useCurrent: () => {
+        state.baseline = state.audit;
+        render();
+    },
+    chooseFile: () => void chooseBaseline(),
+    clear: () => {
+        state.baseline = null;
+        render();
+    },
+    runAudit: () => void audit(),
+    save: (differences) => {
+        if (state.audit && state.baseline) void saveText(`flow-health-differences-${stamp(state.audit.capturedOnUtc)}.csv`, differencesCsv(state.baseline, state.audit, differences));
+    },
 });
 
 const actions = {
@@ -441,6 +485,7 @@ function view(): HTMLElement {
         if (dashboard) return dashboardView(dashboard, buildAttention(dashboard, snapshot), snapshot, actions);
         return h('div', { class: 'placeholder' }, h('p', {}, job ? 'Loading the dashboard...' : 'The dashboard is not loaded. Click Refresh to try again.'));
     }
+    if (tab === 'compare') return compareView(state.baseline, snapshot, compareActions());
     if (tab === 'repair') return repairView(state.plan, state.executions, repairActions());
     if (!snapshot) return job ? h('div', { class: 'placeholder' }, h('p', {}, 'Working...')) : needsAudit(actions, tab);
     if (tab === 'findings') return findingsView(snapshot, actions);

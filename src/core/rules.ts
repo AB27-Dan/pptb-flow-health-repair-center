@@ -12,6 +12,7 @@ import {
     type Severity,
     type TriggerRegistration,
 } from './models';
+import { findConnection, healthOf, NOT_CHECKED, type ConnectionHealth } from './health';
 import { isAlwaysFalse } from './parser';
 
 export class AuditContext {
@@ -25,6 +26,7 @@ export class AuditContext {
         readonly isFullEnvironment: boolean,
         readonly triggerRegistrations: TriggerRegistration[] = [],
         readonly triggersChecked = false,
+        readonly health: ConnectionHealth = NOT_CHECKED,
     ) {
         for (const r of connectionReferences) {
             const key = r.logicalName.toLowerCase();
@@ -148,6 +150,21 @@ export const RULES: AuditRule[] = [
             };
         }
     }),
+    rule('FHRC004', 'Connection does not work', function* (c) {
+        for (const [flow, u] of referenceUsages(c)) {
+            const r = c.findReference(u.connectionReferenceLogicalName);
+            if (!r || healthOf(c.health, r.connectionId) !== 'Error') continue;
+            const detail = findConnection(c.health, r.connectionId)!.detail;
+            yield {
+                severity: 'Critical',
+                flow,
+                reference: r.logicalName,
+                description: `The connection behind '${r.logicalName}' reports an error: ${detail}`,
+                action: 'Fix the connection (sign in to it again in Power Automate), or give the reference a working connection in the Connections tab.',
+                evidence: { connectionId: r.connectionId, error: detail },
+            };
+        }
+    }),
     rule('FHRC005', 'Flow is not running', function* (c) {
         for (const flow of c.flows) {
             if (flow.state === 'Off') {
@@ -210,6 +227,24 @@ export const RULES: AuditRule[] = [
                 description: flow.definitionError || 'The flow definition was not loaded.',
                 action: 'Open the flow in Power Automate to check that it is valid. Connector checks were skipped for this flow.',
                 evidence: { definitionLoaded: String(flow.definitionLoaded) },
+            };
+        }
+    }),
+    rule('FHRC010', 'Connection could not be checked', function* (c) {
+        const used = new Set([...referenceUsages(c)].map(([, u]) => u.connectionReferenceLogicalName!.toLowerCase()));
+        for (const r of c.connectionReferences) {
+            const state = healthOf(c.health, r.connectionId);
+            if (!r.connectionId?.trim() || !used.has(r.logicalName.toLowerCase()) || (state !== 'NotVisible' && state !== 'NoStatus')) continue;
+            yield {
+                severity: 'Unknown',
+                status: 'NotChecked',
+                reference: r.logicalName,
+                description:
+                    state === 'NotVisible'
+                        ? `The connection behind '${r.logicalName}' is not in the list your account can see. It may belong to someone else, or it may be deleted.`
+                        : `The connection behind '${r.logicalName}' was listed without a sign-in status.`,
+                action: 'Ask the owner of the connection to check it in Power Automate, or connect with an account that can see it.',
+                evidence: { connectionId: r.connectionId },
             };
         }
     }),

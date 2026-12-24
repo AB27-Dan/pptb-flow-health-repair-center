@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { NOT_CHECKED } from '../src/core/health';
 import { CancelledError, fetchAll, readCookie, type ReadOnlyHost, type Row } from '../src/dataverse/client';
 import { rowCounter } from '../src/dataverse/queries';
 import { audit, loadDashboard } from '../src/dataverse/services';
@@ -31,7 +32,7 @@ const workflow: Row = {
     modifiedon: '2020-01-01T00:00:00Z',
     clientdata: JSON.stringify({ properties: { connectionReferences: { shared_x: { connection: { connectionReferenceLogicalName: 'gone' } } }, definition: { url: SECRET } } }),
 };
-const request = { environmentName: 'DEV', environmentUrl: 'https://dev.example', toolVersion: '0', solution: null };
+const request = { environmentName: 'DEV', environmentUrl: 'https://dev.example', toolVersion: '0', solution: null, readHealth: async () => NOT_CHECKED };
 
 describe('paging', () => {
     it('decodes the cookie and follows pages until there are no more', async () => {

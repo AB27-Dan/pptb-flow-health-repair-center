@@ -1,5 +1,6 @@
 import { runAudit } from '../core/audit';
 import type { AuditSnapshot, Dashboard, Flow, Solution, TriggerRegistration } from '../core/models';
+import type { ConnectionHealth } from '../core/health';
 import { parseDefinition } from '../core/parser';
 import { AuditContext } from '../core/rules';
 import { detectSilentFlows } from '../core/silent';
@@ -15,6 +16,8 @@ export interface AuditRequest {
     environmentUrl: string;
     toolVersion: string;
     solution: Solution | null;
+    /** Reads connection sign-in statuses. Never throws. */
+    readHealth: () => Promise<ConnectionHealth>;
 }
 
 /** Reads everything the rules need and evaluates them. Never writes to Dataverse. */
@@ -28,6 +31,10 @@ export async function audit(host: ReadOnlyHost, request: AuditRequest, signal: A
     await q.loadSolutionMembership(host, flows, signal);
     progress(22, 'Loading connection references...');
     const connectionReferences = await q.getConnectionReferences(host, signal);
+
+    progress(26, 'Checking connections...');
+    const connectionHealth = await request.readHealth();
+    throwIfCancelled(signal);
 
     progress(28, 'Reading flow definitions...');
     const byId = new Map(flows.map((f) => [f.workflowId, f]));
@@ -68,7 +75,7 @@ export async function audit(host: ReadOnlyHost, request: AuditRequest, signal: A
     }
 
     progress(95, 'Running audit rules...');
-    const findings = runAudit(new AuditContext(flows, connectionReferences, request.solution === null, triggerRegistrations, triggersChecked));
+    const findings = runAudit(new AuditContext(flows, connectionReferences, request.solution === null, triggerRegistrations, triggersChecked, connectionHealth));
     return {
         snapshotId: crypto.randomUUID(),
         capturedOnUtc: new Date().toISOString(),
@@ -78,7 +85,7 @@ export async function audit(host: ReadOnlyHost, request: AuditRequest, signal: A
         scopeDescription: request.solution ? `Solution: ${request.solution.uniqueName}` : 'All cloud flows',
         solutionId: request.solution?.id ?? null,
         toolVersion: request.toolVersion,
-        connectionHealthNote: 'Not checked. This version checks connection references, not whether each connection still signs in.',
+        connectionHealth,
         triggersChecked,
         triggersNote,
         flows,

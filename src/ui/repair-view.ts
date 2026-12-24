@@ -90,7 +90,7 @@ function planSection(plan: RepairPlan, a: RepairActions): HTMLElement {
         h('p', { class: 'muted' }, `${ready.length} of ${plan.items.length} can be made. Tick the ones you approve. They run in this order, one at a time, and each is checked afterwards.`),
         h('div', { class: 'toolbar spaced' }, h('button', { type: 'button', disabled: a.busy || ready.length === 0, onClick: () => tickAll(true) }, 'Tick all ready'), h('button', { type: 'button', disabled: a.busy, onClick: () => tickAll(false) }, 'Untick all'), h('button', { type: 'button', disabled: a.busy, onClick: a.recheck }, 'Check again'), h('button', { type: 'button', disabled: a.busy, onClick: a.discard }, 'Discard plan')),
         items,
-        plan.items.some((i) => i.action === 'Rebind') && h('label', { class: 'confirm' }, allow, 'Allow connections whose sign-in was not checked. This is recorded in the report.'),
+        plan.items.some((i) => i.action === 'Rebind') && h('label', { class: 'confirm' }, allow, 'Allow connections the tool could not check. This is recorded in the report.'),
         h('label', { class: 'confirm' }, environment, `Yes, change the environment ${plan.environmentName} (${plan.environmentUrl}).`),
         h('div', { class: 'actions spaced' }, a.repairMode ? go : button('Turn on repair mode...', a.enableRepair)),
     );

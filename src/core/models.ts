@@ -1,3 +1,5 @@
+import type { ConnectionHealth } from './health';
+
 /** Shared data model. Mirrors the XrmToolBox edition so that rule ids and snapshots mean the same thing. */
 
 export type FlowState = 'On' | 'Off' | 'Suspended' | 'Unknown';
@@ -115,7 +117,7 @@ export interface AuditSnapshot {
     scopeDescription: string;
     solutionId: string | null;
     toolVersion: string;
-    connectionHealthNote: string;
+    connectionHealth: ConnectionHealth;
     triggersChecked: boolean;
     triggersNote: string;
     flows: Flow[];

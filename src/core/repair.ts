@@ -1,3 +1,4 @@
+import { findConnection, healthOf, type HealthState } from './health';
 import {
     connectorName,
     isUnlicensedOrAdministrative,
@@ -132,20 +133,31 @@ export const flowsUsing = (s: AuditSnapshot, logicalName: string): Flow[] =>
 
 export interface Candidate {
     connectionId: string;
+    displayName: string | null;
     usedBy: string[];
+    health: HealthState;
 }
-/** Connections other references of the same connector already use. */
+const HEALTH_ORDER: HealthState[] = ['Connected', 'NoStatus', 'NotVisible', 'NotChecked', 'Error'];
+
+/** Connections of the same connector: those other references use, and those the Power Platform API listed. */
 export function rebindCandidates(s: AuditSnapshot, reference: ConnectionReference): Candidate[] {
     const connector = connectorName(reference.connectorId)?.toLowerCase();
     const found = new Map<string, Candidate>();
+    const add = (id: string): Candidate => {
+        const k = id.toLowerCase();
+        const entry = found.get(k) ?? { connectionId: id, displayName: findConnection(s.connectionHealth, id)?.displayName ?? null, usedBy: [], health: healthOf(s.connectionHealth, id) };
+        found.set(k, entry);
+        return entry;
+    };
     for (const other of s.connectionReferences) {
         const id = other.connectionId?.trim();
         if (!id || !connector || other.id === reference.id || connectorName(other.connectorId)?.toLowerCase() !== connector || same(id, reference.connectionId ?? '')) continue;
-        const entry = found.get(id.toLowerCase()) ?? { connectionId: id, usedBy: [] };
-        entry.usedBy.push(other.logicalName);
-        found.set(id.toLowerCase(), entry);
+        add(id).usedBy.push(other.logicalName);
     }
-    return [...found.values()].sort((a, b) => b.usedBy.length - a.usedBy.length);
+    for (const c of s.connectionHealth.connections ?? []) {
+        if (connector && c.connector?.toLowerCase() === connector && !same(c.id, reference.connectionId ?? '')) add(c.id);
+    }
+    return [...found.values()].sort((a, b) => HEALTH_ORDER.indexOf(a.health) - HEALTH_ORDER.indexOf(b.health) || b.usedBy.length - a.usedBy.length);
 }
 
 export const planRebind = (s: AuditSnapshot, reference: ConnectionReference, candidate: Candidate): RepairItem =>
@@ -156,7 +168,7 @@ export const planRebind = (s: AuditSnapshot, reference: ConnectionReference, can
         before: reference.connectionId?.trim() ?? '',
         after: candidate.connectionId,
         connector: connectorName(reference.connectorId),
-        source: `Also used by ${candidate.usedBy.join(', ')}`,
+        source: candidate.usedBy.length > 0 ? `Also used by ${candidate.usedBy.join(', ')}` : 'Not used by another reference',
         impactedFlows: flowsUsing(s, reference.logicalName).map((f) => f.name),
     });
 
@@ -233,6 +245,13 @@ const unchanged = (before: string, now: string): Check => ({
     detail: same(before, now) ? `Now: ${now || '(none)'}` : `Was '${before || '(none)'}', now '${now || '(none)'}'. Run the audit again.`,
 });
 
+function connectionCheck(item: RepairItem, snapshot: AuditSnapshot | null): Check {
+    const state = snapshot ? healthOf(snapshot.connectionHealth, item.after) : 'NotChecked';
+    if (state === 'Connected') return { name: CONNECTION_CHECK, outcome: 'Passed', detail: `Working when the audit ran. ${item.source}.` };
+    if (state === 'Error') return { name: CONNECTION_CHECK, outcome: 'Failed', detail: findConnection(snapshot!.connectionHealth, item.after)!.detail };
+    return { name: CONNECTION_CHECK, outcome: 'NotChecked', detail: `Not known whether this connection still signs in. ${item.source}.` };
+}
+
 async function checkRebind(item: RepairItem, snapshot: AuditSnapshot | null, gateway: RepairGateway): Promise<Check[]> {
     const live = await gateway.reference(item.targetId);
     if (!live) return [{ name: 'Still exists', outcome: 'Failed', detail: 'The connection reference no longer exists.' }];
@@ -243,7 +262,7 @@ async function checkRebind(item: RepairItem, snapshot: AuditSnapshot | null, gat
         !connector || !item.connector
             ? { name: 'Same connector', outcome: 'NotChecked', detail: 'The connector is unknown.' }
             : { name: 'Same connector', outcome: same(connector, item.connector) ? 'Passed' : 'Failed', detail: same(connector, item.connector) ? connector : `The reference is for '${connector}', the connection for '${item.connector}'.` },
-        { name: CONNECTION_CHECK, outcome: 'NotChecked', detail: `This version can't check whether a connection still signs in. ${item.source}.` },
+        connectionCheck(item, snapshot),
         await writeCheck(gateway, 'connectionreference', item.targetId),
     );
     if (!live.isActive) checks.push({ name: 'Reference is active', outcome: 'Warning', detail: 'The reference is inactive, so flows still will not run.' });

@@ -1,4 +1,5 @@
 import { SEVERITY_RANK, type AuditSnapshot, type Severity } from './models';
+import { compareWarnings, type Baseline, type Difference } from './compare';
 import type { Execution } from './repair';
 
 /** RFC 4180 quoting, plus protection against spreadsheet formulas: flow names are user-controlled. */
@@ -11,14 +12,14 @@ export function csvCell(value: string | null | undefined): string {
 // The byte order mark lets Excel read non-ASCII names correctly.
 const toCsv = (rows: (string | null)[][]): string => '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
 
-function csv(snapshot: AuditSnapshot, header: string[], rows: (string | null)[][]): string {
+function csv(snapshot: AuditSnapshot, header: string[], rows: (string | null)[][], extra: string[][] = []): string {
     const context = [
         ['# Flow Health & Repair Center', `v${snapshot.toolVersion}`],
         ['# Environment', snapshot.environmentName, snapshot.environmentUrl],
         ['# Scope', snapshot.scopeDescription],
         ['# Captured (UTC)', snapshot.capturedOnUtc, `Snapshot ${snapshot.snapshotId}`],
     ];
-    return toCsv([...context, header, ...rows]);
+    return toCsv([...context, ...extra, header, ...rows]);
 }
 
 export function findingsCsv(s: AuditSnapshot): string {
@@ -38,6 +39,15 @@ export function findingsCsv(s: AuditSnapshot): string {
             Object.entries(f.evidence).map(([k, v]) => `${k}=${v}`).join('; '),
             f.id,
         ]),
+    );
+}
+
+export function differencesCsv(baseline: Baseline, s: AuditSnapshot, differences: Difference[]): string {
+    return csv(
+        s,
+        ['Severity', 'Category', 'Name', 'Difference', 'Property', 'Baseline', 'Here', 'Note'],
+        differences.map((d) => [d.severity, d.category, d.name, d.kind, d.property, d.baseline, d.current, d.note]),
+        [['# Baseline', baseline.environmentName, baseline.environmentUrl, baseline.capturedOnUtc, `Snapshot ${baseline.snapshotId}`], ...compareWarnings(baseline, s).map((w) => ['# Note', w])],
     );
 }
 

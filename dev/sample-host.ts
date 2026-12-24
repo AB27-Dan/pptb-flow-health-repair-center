@@ -37,13 +37,14 @@ const FLOWS: Sample[] = [
     { name: 'Archive attachments', table: 'annotation' },
     { name: 'Nightly price import', state: 0, runs: [2, 2], error: ['ActionTimedOut', 'The operation timed out after 120 seconds.'] },
     { name: 'Update SharePoint site', reference: 'sample_missing' },
+    { name: 'Forward complaints', reference: 'sample_expired' },
     { name: 'Send welcome email', reference: 'sample_unbound', state: 0 },
     { name: 'Weekly sales report', owner: 1, runs: [0, 1] },
     { name: 'Create follow-up tasks', runs: [1, 14], error: ['NotFound', 'Resource not found (404)'] },
     { name: 'Broken definition', definition: '{ not json' },
     { name: 'DEPRECATED Old lead routing', state: 0 },
     { name: 'Child: Convert currency', state: 0 },
-    { name: 'Parent: Send invoices', state: 0, children: [15] },
+    { name: 'Parent: Send invoices', state: 0, children: [16] },
     { name: 'Create case from chat', state: 0, table: 'chat' },
 ];
 
@@ -98,6 +99,7 @@ const tables: Record<string, () => Row[]> = {
     connectionreference: () => [
         { connectionreferenceid: id(701), connectionreferencelogicalname: 'sample_outlook', connectorid: '/providers/Microsoft.PowerApps/apis/shared_office365', connectionid: 'sample-connection', statecode: 0 },
         { connectionreferenceid: id(702), connectionreferencelogicalname: 'sample_unbound', connectorid: '/providers/Microsoft.PowerApps/apis/shared_office365', statecode: 0 },
+        { connectionreferenceid: id(704), connectionreferencelogicalname: 'sample_expired', connectorid: '/providers/Microsoft.PowerApps/apis/shared_office365', connectionid: 'sample-shared', statecode: 0 },
         { connectionreferenceid: id(703), connectionreferencelogicalname: 'sample_unused', connectorid: '/providers/Microsoft.PowerApps/apis/shared_sql', connectionid: 'sample-sql', statecode: 0 },
     ],
     callbackregistration: () =>
@@ -124,6 +126,7 @@ const tables: Record<string, () => Row[]> = {
 };
 
 export function install(): void {
+    let saved = '';
     const wait = (): Promise<void> => new Promise((r) => setTimeout(r, 60));
     Object.assign(window, {
         dataverseAPI: {
@@ -146,15 +149,26 @@ export function install(): void {
             },
             getEntityMetadata: async (name: string) => ({ EntitySetName: `${name}s`, PrimaryIdAttribute: `${name}id` }),
         },
+        powerplatformAPI: {
+            Connectivity: {
+                Get: async () => ({
+                    value: [
+                        ['sample-connection', 'Service mailbox', 'office365', { status: 'Connected' }],
+                        ['sample-shared', 'Shared mailbox', 'office365', { status: 'Error', error: { code: 'Unauthorized', message: 'The sign-in has expired.' } }],
+                    ].map(([name, displayName, connector, status]) => ({ name, properties: { displayName, apiId: `/providers/Microsoft.PowerApps/apis/shared_${connector}`, statuses: [status] } })),
+                }),
+            },
+        },
         toolboxAPI: {
-            connections: { getActiveConnection: async () => ({ id: 'sample', name: 'Sample data', url: 'https://sample.example', environment: 'Dev' }) },
+            connections: { getActiveConnection: async () => ({ id: 'sample', name: 'Sample data', url: 'https://sample.example', environment: 'Dev', enabledForPowerPlatformAPI: true }) },
             utils: {
                 getCurrentTheme: async () => (new URLSearchParams(location.search).get('theme') === 'dark' ? 'dark' : 'light'),
                 showNotification: async (n: { title: string; body: string }) => console.info(n.title, n.body),
                 copyToClipboard: async () => undefined,
                 openInConnectionBrowser: async (url: string) => console.info('Open', url),
             },
-            fileSystem: { saveFile: async (name: string) => name },
+            // The last saved file can be opened again, to try out Compare.
+            fileSystem: { saveFile: async (name: string, text: string) => ((saved = text), name), selectPath: async () => (saved ? 'sample.json' : null), readText: async () => saved },
             preventClose: async () => true,
             releasePreventClose: async () => true,
             events: { on: () => undefined },
