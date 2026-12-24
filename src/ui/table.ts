@@ -21,6 +21,8 @@ interface Options<T> {
     /** Extra controls placed next to the search box. */
     controls?: HTMLElement[];
     selected?: string | null;
+    /** Adds tick boxes. The set outlives the table, so ticks survive redraws. */
+    ticks?: { set: Set<string>; onChange: () => void };
 }
 
 const PAGE = 300;
@@ -37,6 +39,13 @@ export function masterDetail<T>(options: Options<T>): HTMLElement {
     const body = h('tbody');
     const more = h('div', { class: 'more' });
     const detail = h('aside', { class: 'detail', 'aria-label': 'Details' });
+    const { ticks } = options;
+    const tick = (keys: string[], on: boolean): void => {
+        keys.forEach((k) => (on ? ticks!.set.add(k) : ticks!.set.delete(k)));
+        draw();
+        ticks!.onChange();
+    };
+    let shown: T[] = [];
     const headers = columns.map((c, index) => {
         const sortable = c.sort && h('button', { class: 'sort', type: 'button', onClick: () => toggleSort(index) }, c.title);
         return h('th', { scope: 'col', style: c.width ? `width:${c.width}` : undefined, class: c.numeric ? 'numeric' : undefined }, sortable ?? c.title);
@@ -77,6 +86,7 @@ export function masterDetail<T>(options: Options<T>): HTMLElement {
                 return descending ? -order : order;
             });
         }
+        shown = visible;
         count.textContent = visible.length === rows.length ? `${rows.length} shown` : `${visible.length} of ${rows.length} shown`;
         let selectedRow: T | null = null;
         body.replaceChildren(
@@ -99,12 +109,27 @@ export function masterDetail<T>(options: Options<T>): HTMLElement {
                             }
                         },
                     },
+                    ticks &&
+                        h(
+                            'td',
+                            { class: 'tick', onClick: (e: Event) => e.stopPropagation(), onKeydown: (e: Event) => e.stopPropagation() },
+                            h('input', {
+                                type: 'checkbox',
+                                checked: ticks.set.has(key(row)),
+                                'aria-label': `Tick ${options.search(row).slice(0, 80)}`,
+                                onChange: (e: Event) => {
+                                    if ((e.target as HTMLInputElement).checked) ticks.set.add(key(row));
+                                    else ticks.set.delete(key(row));
+                                    ticks.onChange();
+                                },
+                            }),
+                        ),
                     ...columns.map((c) => h('td', { class: c.numeric ? 'numeric' : undefined }, c.cell(row))),
                 );
                 return element;
             }),
         );
-        if (visible.length === 0) body.append(h('tr', { class: 'empty' }, h('td', { colspan: columns.length }, rows.length === 0 ? options.empty : 'Nothing matches the search.')));
+        if (visible.length === 0) body.append(h('tr', { class: 'empty' }, h('td', { colspan: columns.length + (ticks ? 1 : 0) }, rows.length === 0 ? options.empty : 'Nothing matches the search.')));
         more.replaceChildren(
             ...(visible.length > limit
                 ? [
@@ -129,7 +154,9 @@ export function masterDetail<T>(options: Options<T>): HTMLElement {
     return h(
         'div',
         { class: 'master-detail' },
-        h('div', { class: 'list' }, h('div', { class: 'toolbar' }, search, ...(options.controls ?? []), count), h('div', { class: 'scroll' }, h('table', { 'aria-label': options.label }, h('thead', {}, h('tr', {}, ...headers)), body), more)),
+        h('div', { class: 'list' }, h('div', { class: 'toolbar' }, search, ...(options.controls ?? []), count,
+            ticks && h('button', { type: 'button', onClick: () => tick(shown.map(key), true) }, 'Tick all shown'),
+            ticks && h('button', { type: 'button', onClick: () => tick([...ticks.set], false) }, 'Untick all')), h('div', { class: 'scroll' }, h('table', { 'aria-label': options.label }, h('thead', {}, h('tr', {}, ticks && h('th', { class: 'tick', 'aria-label': 'Ticked' }), ...headers)), body), more)),
         detail,
     );
 }

@@ -18,3 +18,21 @@ Load the tool: `npm install`, `npm run build`, then in ToolBox turn on the Debug
 | 10 | Switch ToolBox between light and dark theme | Everything stays readable |
 | 11 | Start an audit and click **Cancel** | It stops; earlier results stay |
 | 12 | Switch to another connection | Old results disappear and the new environment loads |
+
+## Changes
+
+Use flows made for testing, in a non-production environment.
+
+| # | Step | Expected |
+|---|---|---|
+| 13 | Before turning on repair mode, open every tab | No way to change anything |
+| 14 | Turn on repair mode, tick a test flow and choose **Turn off ticked** | A plan appears; nothing is ticked; the flow is still on in Power Automate |
+| 15 | Approve it and confirm the environment | Result says Succeeded; Power Automate shows the flow off |
+| 16 | Choose **Plan a rollback** and approve it | The flow is on again |
+| 17 | Turn on a parent and its child flow together | The child is first in the plan; both end up on |
+| 18 | Plan a change, then change the same flow in Power Automate before approving | The change is skipped and nothing is written |
+| 19 | Plan turning on a flow with a Dataverse trigger as an unlicensed or administrative user | A warning names the account that will own the trigger |
+| 20 | Repeat 14 as a user without write access to the flow | Blocked: no write access |
+| 21 | Change the connection of a test reference | Needs the "sign-in was not checked" option; Power Automate shows the new connection |
+| 22 | Try to turn on a flow whose connection is broken | Failed, with the message from Power Automate |
+| 23 | Turn off 10 test flows and click **Cancel** halfway | The current one finishes; the rest are skipped |

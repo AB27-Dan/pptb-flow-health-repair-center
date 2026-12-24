@@ -19,7 +19,7 @@ function fakeHost(tables: Record<string, Row[] | Error>): ReadOnlyHost & { queri
             if (rows instanceof Error) throw rows;
             return { value: rows };
         },
-        queryData: async () => ({ value: [{ flowruntimetoliveinseconds: 0 }] }),
+        queryData: async (query) => (query === 'WhoAmI()' ? ({ OrganizationId: FLOW, UserId: FLOW } as never) : { value: [{ flowruntimetoliveinseconds: 0 }] }),
         getEntityMetadata: async (name) => ({ MetadataId: '', LogicalName: name, EntitySetName: 'annotations', PrimaryIdAttribute: 'annotationid' }),
     };
 }
@@ -99,10 +99,11 @@ describe('row counts', () => {
     });
 });
 
-it('the source contains no Dataverse write calls', () => {
+it('only the gateway can write to Dataverse', () => {
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
-    const source = files('src').filter((f) => f.endsWith('.ts')).map((f) => readFileSync(f, 'utf8')).join('\n');
-    // The host is only reachable through ReadOnlyHost, which exposes three read operations.
-    expect(source.match(/window\.dataverseAPI/g)).toHaveLength(1);
-    expect(source).toContain("Pick<DataverseAPI.API, 'fetchXmlQuery' | 'queryData' | 'getEntityMetadata'>");
+    const sources = files('src').filter((f) => f.endsWith('.ts')).map((f) => ({ name: f, text: readFileSync(f, 'utf8') }));
+    const writers = sources.filter((f) => /(?:host|dataverse\(\)|dataverseAPI)\.(create|update|delete|execute|executeBatch|executeTransaction|createMultiple|updateMultiple|associate|disassociate)\(/.test(f.text.replaceAll('dataverse().update(...args)', '')));
+    expect(writers.map((f) => f.name)).toEqual([join('src', 'dataverse', 'gateway.ts')]);
+    expect(writers[0].text.match(/host\.update\(/g)).toHaveLength(2);
+    expect(sources.flatMap((f) => f.text.match(/(?<!typeof )window\.dataverseAPI/g) ?? [])).toHaveLength(1);
 });

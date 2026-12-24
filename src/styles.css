@@ -160,3 +160,19 @@ main > .master-detail .detail, .fill .detail { max-height: calc(100vh - 220px); 
     .columns, .master-detail { grid-template-columns: minmax(0, 1fr); }
     .detail { border-left: 0; padding-left: 0; border-top: 1px solid var(--line); padding-top: 12px; max-height: none; }
 }
+
+.tick { width: 38px; }
+.repair-on { border-color: var(--critical); }
+.spaced { margin-top: 12px; }
+.plan { list-style: none; padding: 0; }
+.plan-item { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 8px; padding: 10px 0; border-top: 1px solid var(--line); }
+.plan-item > div { display: grid; gap: 4px; min-width: 0; overflow-wrap: anywhere; }
+.plan-item input { margin: 3px 0 0; width: 15px; height: 15px; align-self: start; }
+.plan-title { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 16px; }
+.check { padding: 2px 0; }
+.confirm { display: flex; gap: 8px; align-items: baseline; margin-top: 10px; }
+dialog { width: min(560px, 92vw); border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); padding: 18px 20px; }
+dialog::backdrop { background: rgb(0 0 0 / 45%); }
+dialog p { margin-bottom: 12px; }
+dialog select { width: 100%; }
+dialog .actions { justify-content: flex-end; margin-top: 16px; }

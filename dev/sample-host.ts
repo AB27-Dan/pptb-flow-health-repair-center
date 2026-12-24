@@ -13,6 +13,7 @@ const USERS: Row[] = [
 
 interface Sample {
     name: string;
+    children?: number[];
     state?: number;
     status?: number;
     owner?: number;
@@ -41,6 +42,9 @@ const FLOWS: Sample[] = [
     { name: 'Create follow-up tasks', runs: [1, 14], error: ['NotFound', 'Resource not found (404)'] },
     { name: 'Broken definition', definition: '{ not json' },
     { name: 'DEPRECATED Old lead routing', state: 0 },
+    { name: 'Child: Convert currency', state: 0 },
+    { name: 'Parent: Send invoices', state: 0, children: [15] },
+    { name: 'Create case from chat', state: 0, table: 'chat' },
 ];
 
 const definition = (f: Sample): string =>
@@ -59,6 +63,7 @@ const definition = (f: Sample): string =>
                           },
                       }
                     : { Recurrence: { type: 'Recurrence' } },
+                actions: Object.fromEntries((f.children ?? []).map((n) => [`Run_${n}`, { type: 'Workflow', inputs: { host: { workflowReferenceName: id(n) } } }])),
             },
         },
     });
@@ -71,6 +76,9 @@ const owned = (n: number): Row => ({
     'owneruser.islicensed': USERS[n].islicensed,
     'owneruser.accessmode': USERS[n].accessmode,
 });
+
+/** Changes made while trying out repair mode, kept until the page is reloaded. */
+const changes = new Map<string, Row>();
 
 const tables: Record<string, () => Row[]> = {
     solution: () => [{ solutionid: id(800), uniquename: 'SampleSolution', friendlyname: 'Sample solution', version: '1.0.0.0', ismanaged: false }],
@@ -121,11 +129,20 @@ export function install(): void {
         dataverseAPI: {
             fetchXmlQuery: async (xml: string) => {
                 await wait();
-                return { value: tables[/<entity name='(\w+)'/.exec(xml)![1]](), '@Microsoft.Dynamics.CRM.morerecords': false };
+                const rows = tables[/<entity name='(\w+)'/.exec(xml)![1]]().map((r) => ({ ...r, ...changes.get(String(r.workflowid ?? r.connectionreferenceid)) }));
+                const wanted = xml.startsWith("<fetch top='1'>") ? /attribute='(\w+)' operator='eq' value='([0-9a-f-]{36})'/.exec(xml) : null;
+                return { value: wanted ? rows.filter((r) => (r as Row)[wanted[1]] === wanted[2]) : rows, '@Microsoft.Dynamics.CRM.morerecords': false };
             },
             queryData: async (query: string) => {
                 await wait();
+                if (query === 'WhoAmI()') return { OrganizationId: id(1000), UserId: id(903) };
+                if (query.includes('RetrievePrincipalAccess')) return { AccessRights: 'ReadAccess, WriteAccess' };
                 return query.startsWith('RetrieveCurrentOrganization') ? { Detail: { EnvironmentId: 'sample-environment' } } : { value: [{ rowcount: 312 }] };
+            },
+            update: async (_table: string, key: string, values: Row) => {
+                await wait();
+                if (FLOWS[Number(key.slice(-12)) - 1]?.name.startsWith('DEPRECATED')) throw new Error('0x80060467: The flow could not be turned on because its connection is not valid.');
+                changes.set(key, { ...changes.get(key), ...values });
             },
             getEntityMetadata: async (name: string) => ({ EntitySetName: `${name}s`, PrimaryIdAttribute: `${name}id` }),
         },
@@ -138,6 +155,8 @@ export function install(): void {
                 openInConnectionBrowser: async (url: string) => console.info('Open', url),
             },
             fileSystem: { saveFile: async (name: string) => name },
+            preventClose: async () => true,
+            releasePreventClose: async () => true,
             events: { on: () => undefined },
         },
     });

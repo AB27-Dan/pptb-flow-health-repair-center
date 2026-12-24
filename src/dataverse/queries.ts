@@ -10,7 +10,7 @@ const DEFINITION_BATCH = 50;
 
 const attributes = (...names: string[]): string => names.map((n) => `<attribute name='${n}' />`).join('');
 
-const STATES: Record<number, FlowState> = { 0: 'Off', 1: 'On', 2: 'Suspended' };
+export const FLOW_STATES: Record<number, FlowState> = { 0: 'Off', 1: 'On', 2: 'Suspended' };
 
 export async function getSolutions(host: ReadOnlyHost, signal: AbortSignal): Promise<Solution[]> {
     const { rows } = await fetchAll(
@@ -30,7 +30,7 @@ export async function getSolutions(host: ReadOnlyHost, signal: AbortSignal): Pro
         .filter((s) => s.id && !SYSTEM_SOLUTIONS.has(s.uniqueName.toLowerCase()));
 }
 
-function ownerFacts(row: Row, prefix: string, ownerId: string | null, ownerName: string | null): OwnerFacts {
+export function ownerFacts(row: Row, prefix: string, ownerId: string | null, ownerName: string | null): OwnerFacts {
     return {
         ownerId,
         ownerName,
@@ -64,7 +64,7 @@ export async function getFlows(host: ReadOnlyHost, solutionId: string | null, si
         byId.set(workflowId, {
             workflowId,
             name: str(r, 'name') ?? '(no name)',
-            state: STATES[num(r, 'statecode') ?? -1] ?? 'Unknown',
+            state: FLOW_STATES[num(r, 'statecode') ?? -1] ?? 'Unknown',
             statusCode: num(r, 'statuscode'),
             modifiedOn: date(r, 'modifiedon'),
             isManaged: bool(r, 'ismanaged') ?? false,
@@ -282,4 +282,12 @@ export function rowCounter(host: ReadOnlyHost, signal: AbortSignal): (table: str
             return /AggregateQueryRecordLimit|maximum record limit/i.test((e as Error).message) ? { rows: 50_000, atLeast: true } : null;
         }
     };
+}
+
+/** Under impersonation this is the impersonated user, which is also who a change is made as. */
+export async function getOrganizationAndUser(host: ReadOnlyHost): Promise<{ organizationId: string; userId: string }> {
+    const result = (await host.queryData('WhoAmI()')) as unknown as Row;
+    const [organizationId, userId] = [toGuid(result.OrganizationId), toGuid(result.UserId)];
+    if (!organizationId || !userId) throw new Error('Dataverse did not return the organization and user.');
+    return { organizationId, userId };
 }

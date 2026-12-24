@@ -110,6 +110,8 @@ export interface AuditSnapshot {
     capturedOnUtc: string;
     environmentName: string;
     environmentUrl: string;
+    /** Plans only run in this organization. Null when it could not be read. */
+    organizationId: string | null;
     scopeDescription: string;
     solutionId: string | null;
     toolVersion: string;

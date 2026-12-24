@@ -1,18 +1,24 @@
 import { buildAttention } from './core/attention';
-import type { AuditSnapshot, Dashboard, Solution } from './core/models';
-import { findingsCsv, inventoryCsv, snapshotJson } from './core/report';
+import type { AuditSnapshot, ConnectionReference, Dashboard, Solution } from './core/models';
+import { createPlan, decide, execute, planFlowStates, planRebind, planRollback, preflight, rebindCandidates, type Execution, type RepairPlan } from './core/repair';
+import { executionCsv, findingsCsv, inventoryCsv, snapshotJson } from './core/report';
 import { CancelledError, throwIfCancelled, type ReadOnlyHost } from './dataverse/client';
+import { dataverseGateway } from './dataverse/gateway';
 import { getEnvironmentId, getSolutions } from './dataverse/queries';
 import { audit as runAuditOn, loadDashboard, type Progress } from './dataverse/services';
+import { ask } from './ui/dialog';
 import { formatDate, h } from './ui/dom';
-import { dashboardView, findingsView, flowsView, needsAudit, triggersView, type Actions } from './ui/views';
+import { repairView, type RepairActions } from './ui/repair-view';
+import { connectionsView, dashboardView, findingsView, flowsView, needsAudit, triggersView, type Actions } from './ui/views';
 
-type Tab = 'dashboard' | 'findings' | 'flows' | 'triggers';
+type Tab = 'dashboard' | 'findings' | 'flows' | 'connections' | 'triggers' | 'repair';
 const TABS: [Tab, string][] = [
     ['dashboard', 'Dashboard'],
     ['findings', 'Findings'],
     ['flows', 'Flows'],
+    ['connections', 'Connections'],
     ['triggers', 'Triggers'],
+    ['repair', 'Repair'],
 ];
 
 const state = {
@@ -27,6 +33,14 @@ const state = {
     selectedFlow: null as string | null,
     error: null as string | null,
     job: null as AbortController | null,
+    /** Off until the user turns it on, and off again after every connection change. */
+    repairMode: false,
+    plan: null as RepairPlan | null,
+    approved: new Set<string>(),
+    ticked: new Set<string>(),
+    executions: [] as Execution[],
+    /** Set while changes are being made. No other work may start until it settles. */
+    executing: null as Promise<void> | null,
 };
 
 const root = document.getElementById('app')!;
@@ -35,7 +49,16 @@ const progressText = h('span', { role: 'status' });
 const progressBar = h('progress', { max: '100', 'aria-label': 'Progress' });
 const progressRow = h('div', { class: 'progress', hidden: true }, progressBar, progressText, h('button', { type: 'button', onClick: () => state.job?.abort() }, 'Cancel'));
 
-const host = (): ReadOnlyHost => window.dataverseAPI;
+// Looked up per call, because the sample host of `npm run dev` is installed after this line runs.
+const dataverse = (): typeof window.dataverseAPI => window.dataverseAPI;
+/** Everything except the gateway only gets read operations. */
+const host = (): ReadOnlyHost => dataverse();
+const gateway = dataverseGateway({
+    fetchXmlQuery: (...args) => dataverse().fetchXmlQuery(...args),
+    queryData: (...args) => dataverse().queryData(...args),
+    getEntityMetadata: (...args) => dataverse().getEntityMetadata(...args),
+    update: (...args) => dataverse().update(...args),
+});
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 async function notify(title: string, body: string, type: 'info' | 'success' | 'warning' | 'error'): Promise<void> {
@@ -48,6 +71,7 @@ async function notify(title: string, body: string, type: 'info' | 'success' | 'w
 
 /** One job at a time: starting a new one cancels the old one, whose results are then dropped. */
 async function run(work: (signal: AbortSignal, progress: Progress) => Promise<void>): Promise<void> {
+    if (state.executing) return;
     state.job?.abort();
     const job = new AbortController();
     state.job = job;
@@ -77,8 +101,16 @@ async function refreshDashboard(signal: AbortSignal, progress: Progress): Promis
     state.dashboard = dashboard;
 }
 
-const connect = (): Promise<void> =>
-    run(async (signal, progress) => {
+async function connect(): Promise<void> {
+    if (state.executing) {
+        // The change being made finishes and is reported; the rest is skipped.
+        state.job?.abort();
+        await state.executing;
+    }
+    state.approved.clear();
+    state.ticked.clear();
+    Object.assign(state, { repairMode: false, plan: null });
+    await run(async (signal, progress) => {
         Object.assign(state, { dashboard: null, audit: null, solution: null, solutions: [], environmentId: null, selectedFlow: null, tab: 'dashboard' });
         const connection = await window.toolboxAPI.connections.getActiveConnection();
         throwIfCancelled(signal);
@@ -92,6 +124,7 @@ const connect = (): Promise<void> =>
         render();
         await refreshDashboard(signal, progress);
     });
+}
 
 const audit = (): Promise<void> =>
     run(async (signal, progress) => {
@@ -108,6 +141,7 @@ const audit = (): Promise<void> =>
 function changeScope(solutionId: string): void {
     state.solution = state.solutions.find((s) => s.id === solutionId) ?? null;
     // Results from another scope would be misleading.
+    state.ticked.clear();
     Object.assign(state, { audit: null, dashboard: null, selectedFlow: null });
     void run(refreshDashboard);
 }
@@ -124,7 +158,115 @@ async function openFlow(workflowId: string): Promise<void> {
     }
 }
 
-const actions: Actions = {
+// ---- Changes
+
+async function enableRepair(): Promise<void> {
+    const { connection } = state;
+    if (!connection) return;
+    const yes = await ask(
+        'Turn on repair mode?',
+        [
+            h('p', {}, `You can then plan changes in ${connection.name} (${connection.environment}).`),
+            h('p', {}, 'Turning it on changes nothing by itself. Every change is checked first and needs your approval.'),
+        ],
+        'Turn on repair mode',
+    );
+    if (!yes || state.connection !== connection) return;
+    state.repairMode = true;
+    render();
+}
+
+/** Shows a plan and checks it against live data. Read-only. */
+async function openPlan(plan: RepairPlan): Promise<void> {
+    if (state.executing) return;
+    state.approved.clear();
+    Object.assign(state, { plan, tab: 'repair' });
+    await run(async (signal, progress) => {
+        await preflight(plan, state.audit, gateway, signal, (done) => progress((100 * done) / plan.items.length, `Checking... ${done}/${plan.items.length}`));
+    });
+}
+
+async function chooseConnection(reference: ConnectionReference): Promise<void> {
+    const snapshot = state.audit;
+    if (!snapshot) return;
+    const candidates = rebindCandidates(snapshot, reference);
+    if (candidates.length === 0) {
+        await notify('No other connection found', 'No other connection reference in this environment uses a connection for this connector. Create or share one in Power Automate, then use it in a connection reference.', 'info');
+        return;
+    }
+    const select = h('select', { 'aria-label': 'New connection' }, ...candidates.map((c, i) => h('option', { value: String(i) }, `${c.connectionId} (used by ${c.usedBy.slice(0, 3).join(', ')}${c.usedBy.length > 3 ? ` and ${c.usedBy.length - 3} more` : ''})`)));
+    const yes = await ask(
+        'Change connection',
+        [h('p', {}, `Choose another connection for '${reference.logicalName}'. All flows that use this reference are affected.`), select, h('p', { class: 'muted spaced' }, 'The list holds connections that other references already use. Whether they still sign in is not checked.')],
+        'Add to plan and check',
+    );
+    if (yes && state.audit === snapshot) await openPlan(createPlan(snapshot, [planRebind(snapshot, reference, candidates[Number(select.value)])]));
+}
+
+function executePlan(): void {
+    const { plan, connection } = state;
+    if (!plan || !connection || !state.repairMode || state.executing || state.job) return;
+    const approved = new Set(state.approved);
+    const job = new AbortController();
+    state.job = job;
+    state.error = null;
+    state.executing = (async () => {
+        await window.toolboxAPI.preventClose().catch(() => false);
+        try {
+            const result = await execute(plan, approved, gateway, {
+                toolVersion: __TOOL_VERSION__,
+                signal: job.signal,
+                onProgress: (done, total, text) => {
+                    progressBar.value = (100 * done) / total;
+                    progressText.textContent = `${done + 1} of ${total}: ${text}`;
+                },
+            });
+            // Always kept, also when cancelled or disconnected: this is the record of what changed.
+            state.executions.unshift(result);
+            state.approved.clear();
+            state.ticked.clear();
+            state.plan = null;
+        } catch (e) {
+            state.error = `The changes stopped unexpectedly. Run the audit to see the current state. ${message(e)}`;
+        } finally {
+            await window.toolboxAPI.releasePreventClose().catch(() => false);
+        }
+    })().then(() => {
+        const cancelled = job.signal.aborted;
+        Object.assign(state, { job: null, executing: null });
+        render();
+        // The audit is out of date now. After a cancel or a connection change the user decides what's next.
+        if (!cancelled) void audit();
+    });
+    progressBar.value = 0;
+    progressText.textContent = 'Making changes...';
+    render();
+}
+
+const repairActions = (): RepairActions => ({
+    repairMode: state.repairMode,
+    busy: state.job !== null,
+    enableRepair: () => void enableRepair(),
+    approved: state.approved,
+    setAllowUnverified: (allow) => {
+        if (!state.plan) return;
+        state.plan.allowUnverified = allow;
+        state.approved.clear();
+        for (const item of state.plan.items) item.status = decide(item, allow);
+        render();
+    },
+    recheck: () => state.plan && void openPlan(state.plan),
+    execute: executePlan,
+    discard: () => {
+        state.plan = null;
+        state.approved.clear();
+        render();
+    },
+    rollback: (execution) => void openPlan(planRollback(execution)),
+    save: (e, format) => void saveText(`flow-health-changes-${stamp(e.startedUtc)}.${format}`, format === 'csv' ? executionCsv(e) : JSON.stringify(e, null, 2)),
+});
+
+const actions = {
     openFlow: (id) => void openFlow(id),
     showFlow: (id) => {
         state.selectedFlow = id;
@@ -139,23 +281,39 @@ const actions: Actions = {
         );
     },
     runAudit: () => void audit(),
-};
+    enableRepair: () => void enableRepair(),
+    ticked: state.ticked,
+    planFlows: (flows, desired) => state.audit && void openPlan(createPlan(state.audit, planFlowStates(state.audit, flows, desired))),
+    planRebind: (reference) => void chooseConnection(reference),
+    get repairMode() {
+        return state.repairMode;
+    },
+    get busy() {
+        return state.job !== null;
+    },
+} satisfies Actions;
+
+const stamp = (iso: string): string => iso.slice(0, 16).replace(/[-:T]/g, '');
+
+async function saveText(name: string, text: string): Promise<void> {
+    const extension = name.slice(name.lastIndexOf('.') + 1);
+    try {
+        const path = await window.toolboxAPI.fileSystem.saveFile(name, text, [{ name: extension.toUpperCase(), extensions: [extension] }]);
+        if (path) await notify('Report saved', path, 'success');
+    } catch (e) {
+        await notify('Could not save the report', message(e), 'error');
+    }
+}
 
 async function save(kind: string): Promise<void> {
     const snapshot = state.audit;
     if (!snapshot) return;
-    const stamp = snapshot.capturedOnUtc.slice(0, 16).replace(/[-:T]/g, '');
     const [name, text, extension] = {
         findings: ['findings', findingsCsv(snapshot), 'csv'],
         inventory: ['inventory', inventoryCsv(snapshot), 'csv'],
         snapshot: ['snapshot', snapshotJson(snapshot), 'json'],
     }[kind] as [string, string, string];
-    try {
-        const path = await window.toolboxAPI.fileSystem.saveFile(`flow-health-${name}-${stamp}.${extension}`, text, [{ name: extension.toUpperCase(), extensions: [extension] }]);
-        if (path) await notify('Report saved', path, 'success');
-    } catch (e) {
-        await notify('Could not save the report', message(e), 'error');
-    }
+    await saveText(`flow-health-${name}-${stamp(snapshot.capturedOnUtc)}.${extension}`, text);
 }
 
 function header(): HTMLElement {
@@ -170,7 +328,20 @@ function header(): HTMLElement {
             { class: 'title' },
             h('h1', {}, 'Flow Health & Repair Center'),
             connection ? h('span', { class: `environment environment-${connection.environment.toLowerCase()}`, title: connection.url }, `${connection.name} (${connection.environment})`) : h('span', { class: 'muted' }, 'Not connected'),
-            h('span', { class: 'read-only', title: 'This version never changes anything in your environment.' }, 'Read-only'),
+            h('span', { class: `read-only ${state.repairMode ? 'repair-on' : ''}` }, state.repairMode ? 'Repair mode' : 'Read-only'),
+            state.repairMode &&
+                h(
+                    'button',
+                    {
+                        type: 'button',
+                        disabled: state.executing !== null,
+                        onClick: () => {
+                            state.repairMode = false;
+                            render();
+                        },
+                    },
+                    'Back to read-only',
+                ),
         ),
         connection &&
             h(
@@ -182,7 +353,7 @@ function header(): HTMLElement {
                     'Scope',
                     h(
                         'select',
-                        { onChange: (e: Event) => changeScope((e.target as HTMLSelectElement).value) },
+                        { disabled: state.executing !== null, onChange: (e: Event) => changeScope((e.target as HTMLSelectElement).value) },
                         option('', 'All cloud flows', !state.solution),
                         ...state.solutions.map((s) => option(s.id, `${s.friendlyName} (${s.version})`, s.id === state.solution?.id)),
                     ),
@@ -194,6 +365,7 @@ function header(): HTMLElement {
                     h(
                         'select',
                         {
+                            disabled: state.executing !== null,
                             onChange: (e: Event) => {
                                 state.periodDays = Number((e.target as HTMLSelectElement).value);
                                 void run(refreshDashboard);
@@ -226,7 +398,7 @@ function header(): HTMLElement {
 }
 
 function tabs(): HTMLElement {
-    const counts: Partial<Record<Tab, number>> = state.audit ? { findings: state.audit.findings.length, flows: state.audit.flows.length } : {};
+    const counts: Partial<Record<Tab, number>> = state.audit ? { findings: state.audit.findings.length, flows: state.audit.flows.length, connections: state.audit.connectionReferences.length } : {};
     const list: HTMLElement = h(
         'div',
         {
@@ -269,9 +441,11 @@ function view(): HTMLElement {
         if (dashboard) return dashboardView(dashboard, buildAttention(dashboard, snapshot), snapshot, actions);
         return h('div', { class: 'placeholder' }, h('p', {}, job ? 'Loading the dashboard...' : 'The dashboard is not loaded. Click Refresh to try again.'));
     }
+    if (tab === 'repair') return repairView(state.plan, state.executions, repairActions());
     if (!snapshot) return job ? h('div', { class: 'placeholder' }, h('p', {}, 'Working...')) : needsAudit(actions, tab);
     if (tab === 'findings') return findingsView(snapshot, actions);
     if (tab === 'flows') return flowsView(snapshot, actions, state.selectedFlow);
+    if (tab === 'connections') return connectionsView(snapshot, actions);
     return triggersView(snapshot, actions);
 }
 

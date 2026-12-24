@@ -1,6 +1,7 @@
 import type { AttentionItem } from '../core/attention';
 import { explainError } from '../core/errors';
-import { SEVERITY_RANK, messageName, ownerState, scopeName, isUnlicensedOrAdministrative, type AuditSnapshot, type Dashboard, type Finding, type Flow, type RunFailure, type Severity, type TriggerRegistration } from '../core/models';
+import { SEVERITY_RANK, connectorName, messageName, ownerState, scopeName, isUnlicensedOrAdministrative, type AuditSnapshot, type ConnectionReference, type Dashboard, type Finding, type Flow, type RunFailure, type Severity, type TriggerRegistration } from '../core/models';
+import { flowsUsing } from '../core/repair';
 import { worstByFlow } from '../core/report';
 import { successRate } from '../core/stats';
 import { failingFlows, runsChart } from './charts';
@@ -12,11 +13,18 @@ export interface Actions {
     showFlow: (workflowId: string) => void;
     copy: (text: string) => void;
     runAudit: () => void;
+    repairMode: boolean;
+    busy: boolean;
+    enableRepair: () => void;
+    /** Ticked flows, kept while you switch tabs. */
+    ticked: Set<string>;
+    planFlows: (flows: Flow[], desired: 'On' | 'Off') => void;
+    planRebind: (reference: ConnectionReference) => void;
 }
 
-const section = (title: string, ...children: Child[]): HTMLElement => h('section', { class: 'card' }, h('h2', {}, title), ...children);
-const block = (title: string, text: string): HTMLElement | null => (text ? h('div', { class: 'block' }, h('h4', {}, title), h('p', {}, text)) : null);
-const button = (label: string, onClick: () => void): HTMLElement => h('button', { type: 'button', onClick }, label);
+export const section = (title: string, ...children: Child[]): HTMLElement => h('section', { class: 'card' }, h('h2', {}, title), ...children);
+export const block = (title: string, text: string): HTMLElement | null => (text ? h('div', { class: 'block' }, h('h4', {}, title), h('p', {}, text)) : null);
+export const button = (label: string, onClick: () => void): HTMLElement => h('button', { type: 'button', onClick }, label);
 
 export function needsAudit(actions: Actions, what: string): HTMLElement {
     return h('div', { class: 'placeholder' }, h('p', {}, `Run an audit to see ${what}. It only reads data.`), h('button', { type: 'button', class: 'primary', onClick: actions.runAudit }, 'Run audit'));
@@ -137,8 +145,7 @@ export type FlowFilter = keyof typeof FLOW_FILTERS;
 
 /** Findings about a reference, not a flow, only show when all flows are shown. */
 export function filterFindings(audit: AuditSnapshot, minimum: number, filter: FlowFilter): Finding[] {
-    const matches = (f: Flow): boolean => filter === 'all' || (filter === 'on' ? f.state === 'On' : f.isManaged === (filter === 'managed'));
-    const flows = new Set(audit.flows.filter(matches).map((f) => f.workflowId));
+    const flows = new Set(audit.flows.filter((f) => flowMatches(f, filter)).map((f) => f.workflowId));
     return audit.findings.filter((f) => SEVERITY_RANK[f.severity] >= minimum && (filter === 'all' || (f.workflowId !== null && flows.has(f.workflowId))));
 }
 
@@ -211,13 +218,48 @@ function findingDetail(f: Finding, actions: Actions, withActions: boolean): HTML
 
 // ---- Flows
 
+const flowMatches = (f: Flow, filter: FlowFilter): boolean => filter === 'all' || (filter === 'on' ? f.state === 'On' : f.isManaged === (filter === 'managed'));
+
 export function flowsView(audit: AuditSnapshot, actions: Actions, selected: string | null): HTMLElement {
+    let filter: FlowFilter = 'all';
+    const table = h('div', { class: 'fill' });
+    const select = h(
+        'select',
+        {
+            'aria-label': 'Flows',
+            onChange: (e: Event) => {
+                filter = (e.target as HTMLSelectElement).value as FlowFilter;
+                draw();
+            },
+        },
+        ...Object.entries({ ...FLOW_FILTERS, all: 'All flows' }).map(([value, label]) => h('option', { value }, label)),
+    );
+    const ticked = (): Flow[] => audit.flows.filter((f) => actions.ticked.has(f.workflowId));
+    const summary = h('span', { role: 'status' });
+    const change = (desired: 'On' | 'Off'): HTMLButtonElement => h('button', { type: 'button', onClick: () => actions.planFlows(ticked(), desired) }, `Turn ${desired.toLowerCase()} ticked...`);
+    const [on, off] = [change('On'), change('Off')];
+    const update = (): void => {
+        const flows = ticked();
+        const count = (state: Flow['state']): number => flows.filter((f) => f.state === state).length;
+        summary.textContent = flows.length === 0 ? 'Tick the flows you want to turn on or off.' : `${flows.length} ticked: ${count('On')} on, ${count('Off')} off, ${count('Suspended')} suspended.`;
+        on.disabled = actions.busy || flows.length === count('On');
+        off.disabled = actions.busy || flows.length === count('Off');
+    };
+    const draw = (): void => table.replaceChildren(flowTable(audit, actions, selected, audit.flows.filter((f) => flowMatches(f, filter)), select, update));
+    draw();
+    update();
+    return h('div', { class: 'fill' }, actions.repairMode && h('div', { class: 'toolbar' }, on, off, summary), table);
+}
+
+function flowTable(audit: AuditSnapshot, actions: Actions, selected: string | null, rows: Flow[], select: HTMLElement, onTick: () => void): HTMLElement {
     const worst = worstByFlow(audit);
     const names = new Map(audit.flows.map((f) => [f.workflowId, f.name]));
     const rank = (f: Flow): number => (worst.has(f.workflowId) ? SEVERITY_RANK[worst.get(f.workflowId)!] : -1);
     return masterDetail<Flow>({
         label: 'flows',
-        rows: [...audit.flows].sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name)),
+        ticks: actions.repairMode ? { set: actions.ticked, onChange: onTick } : undefined,
+        controls: [select],
+        rows: [...rows].sort((a, b) => rank(b) - rank(a) || a.name.localeCompare(b.name)),
         key: (f) => f.workflowId,
         selected,
         search: (f) => [f.name, f.ownerName, ...f.solutions, ...f.references.flatMap((r) => [r.apiName, r.connectionReferenceLogicalName])].join(' '),
@@ -257,6 +299,50 @@ export function flowsView(audit: AuditSnapshot, actions: Actions, selected: stri
             );
         },
     });
+}
+
+// ---- Connections
+
+export function connectionsView(audit: AuditSnapshot, actions: Actions): HTMLElement {
+    const rows = audit.connectionReferences.map((reference) => ({ reference, flows: flowsUsing(audit, reference.logicalName) }));
+    type Row = (typeof rows)[number];
+    const status = (r: Row): [string, string] => (!r.reference.connectionId?.trim() ? [r.flows.length > 0 ? 'High' : 'Info', 'No connection'] : !r.reference.isActive ? ['High', 'Inactive'] : ['None', 'Has a connection']);
+    const rank = (r: Row): number => ({ High: 0, Info: 1, None: 2 })[status(r)[0]]!;
+    rows.sort((a, b) => rank(a) - rank(b) || b.flows.length - a.flows.length || a.reference.logicalName.localeCompare(b.reference.logicalName));
+    return h(
+        'div',
+        { class: 'fill' },
+        h('p', { class: 'muted note' }, 'Every connection reference in the environment, with the audited flows that use it. Whether a connection still signs in is not checked.'),
+        masterDetail<Row>({
+            label: 'connection references',
+            rows,
+            key: (r) => r.reference.id,
+            search: (r) => `${r.reference.logicalName} ${r.reference.displayName ?? ''} ${r.reference.connectorId ?? ''} ${r.flows.map((f) => f.name).join(' ')}`,
+            empty: 'No connection references found.',
+            columns: [
+                { title: 'Status', cell: (r) => badge(...status(r)), sort: rank, width: '170px' },
+                { title: 'Connection reference', cell: (r) => r.reference.displayName ?? r.reference.logicalName, sort: (r) => r.reference.displayName ?? r.reference.logicalName },
+                { title: 'Connector', cell: (r) => connectorName(r.reference.connectorId) ?? '', sort: (r) => connectorName(r.reference.connectorId) ?? '' },
+                { title: 'Flows', cell: (r) => String(r.flows.length), sort: (r) => r.flows.length, width: '70px', numeric: true },
+            ],
+            detail: (r) =>
+                h(
+                    'div',
+                    {},
+                    h('h3', {}, r.reference.displayName ?? r.reference.logicalName),
+                    h('p', {}, badge(...status(r))),
+                    facts([
+                        ['Logical name', r.reference.logicalName],
+                        ['Connector', connectorName(r.reference.connectorId)],
+                        ['Connection', r.reference.connectionId],
+                        ['Managed', r.reference.isManaged ? 'Yes' : 'No'],
+                        ['Changed', formatDate(r.reference.modifiedOn)],
+                    ]),
+                    h('div', { class: 'actions' }, actions.repairMode ? h('button', { type: 'button', disabled: actions.busy, onClick: () => actions.planRebind(r.reference) }, 'Change connection...') : button('Turn on repair mode to change it', actions.enableRepair)),
+                    h('div', { class: 'block' }, h('h4', {}, `Used by ${r.flows.length} audited flow(s)`), h('ul', {}, ...r.flows.map((f) => h('li', {}, `${f.name} (${f.state})`)))),
+                ),
+        }),
+    );
 }
 
 // ---- Triggers

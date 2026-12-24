@@ -1,4 +1,5 @@
 import { SEVERITY_RANK, type AuditSnapshot, type Severity } from './models';
+import type { Execution } from './repair';
 
 /** RFC 4180 quoting, plus protection against spreadsheet formulas: flow names are user-controlled. */
 export function csvCell(value: string | null | undefined): string {
@@ -7,6 +8,9 @@ export function csvCell(value: string | null | undefined): string {
     return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 
+// The byte order mark lets Excel read non-ASCII names correctly.
+const toCsv = (rows: (string | null)[][]): string => '\uFEFF' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+
 function csv(snapshot: AuditSnapshot, header: string[], rows: (string | null)[][]): string {
     const context = [
         ['# Flow Health & Repair Center', `v${snapshot.toolVersion}`],
@@ -14,8 +18,7 @@ function csv(snapshot: AuditSnapshot, header: string[], rows: (string | null)[][
         ['# Scope', snapshot.scopeDescription],
         ['# Captured (UTC)', snapshot.capturedOnUtc, `Snapshot ${snapshot.snapshotId}`],
     ];
-    // The byte order mark lets Excel read non-ASCII flow names correctly.
-    return '\uFEFF' + [...context, header, ...rows].map((r) => r.map(csvCell).join(',')).join('\r\n') + '\r\n';
+    return toCsv([...context, header, ...rows]);
 }
 
 export function findingsCsv(s: AuditSnapshot): string {
@@ -74,3 +77,16 @@ export function inventoryCsv(s: AuditSnapshot): string {
 
 /** The model holds no definitions or callback URLs, so the snapshot can't contain them either. */
 export const snapshotJson = (s: AuditSnapshot): string => JSON.stringify(s, null, 2);
+
+export function executionCsv(e: Execution): string {
+    return toCsv([
+        ['# Flow Health & Repair Center execution report', `v${e.toolVersion}`],
+        ['# Environment', e.environmentName, e.environmentUrl, e.organizationId],
+        ['# Execution', e.id, `Plan ${e.planId}`, `Snapshot ${e.snapshotId}`],
+        ['# Made by', e.executedBy],
+        ['# Started and completed (UTC)', e.startedUtc, e.completedUtc],
+        ['# Unchecked connections allowed', e.allowUnverified ? 'Yes' : 'No'],
+        ['Status', 'Action', 'Target', 'TargetId', 'Before', 'Requested', 'Observed', 'Message', 'CompletedUtc'],
+        ...e.items.map((i) => [i.status, i.action, i.targetName, i.targetId, i.before, i.requested, i.observed, i.message, i.completedUtc]),
+    ]);
+}

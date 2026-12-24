@@ -19,6 +19,9 @@ export interface AuditRequest {
 
 /** Reads everything the rules need and evaluates them. Never writes to Dataverse. */
 export async function audit(host: ReadOnlyHost, request: AuditRequest, signal: AbortSignal, progress: Progress): Promise<AuditSnapshot> {
+    // Read before anything else, so a connection switched during the audit can't end up in a plan.
+    const organizationId = await q.getOrganizationAndUser(host).then((o) => o.organizationId, () => null);
+    throwIfCancelled(signal);
     progress(5, 'Loading cloud flows...');
     const flows = await q.getFlows(host, request.solution?.id ?? null, signal, (n) => progress(5, `Loading cloud flows... ${n}`));
     progress(15, `Loading solution membership for ${flows.length} flows...`);
@@ -71,6 +74,7 @@ export async function audit(host: ReadOnlyHost, request: AuditRequest, signal: A
         capturedOnUtc: new Date().toISOString(),
         environmentName: request.environmentName,
         environmentUrl: request.environmentUrl,
+        organizationId,
         scopeDescription: request.solution ? `Solution: ${request.solution.uniqueName}` : 'All cloud flows',
         solutionId: request.solution?.id ?? null,
         toolVersion: request.toolVersion,

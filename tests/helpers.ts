@@ -82,6 +82,7 @@ export const snapshot = (flows: Flow[], found: Finding[]): AuditSnapshot => ({
     capturedOnUtc: '2026-01-15T10:00:00.000Z',
     environmentName: 'DEV',
     environmentUrl: 'https://dev.example',
+    organizationId: 'org-1',
     scopeDescription: 'All cloud flows',
     solutionId: null,
     toolVersion: 'test',
