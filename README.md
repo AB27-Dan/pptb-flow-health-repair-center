@@ -4,7 +4,7 @@ A [Power Platform ToolBox](https://www.powerplatformtoolbox.com/) tool that expl
 
 It starts **read-only**. Nothing changes unless you turn on repair mode, tick each change and confirm the environment.
 
-By **Abhishek Bhansali**, [365solution](https://www.365solution.dk/).
+By **Abhishek Bhansali**, [365Solution](https://www.365solution.dk/).
 
 ## What it does
 

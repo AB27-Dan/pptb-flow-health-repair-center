@@ -1,18 +1,18 @@
 {
     "name": "@dynamicspeople/pptb-flow-health-repair-center",
-    "version": "0.4.2",
+    "version": "0.4.3",
     "displayName": "Flow Health & Repair Center",
     "description": "Find out why Power Automate cloud flows fail, stop or never start: plain-language dashboard, connection reference audit and Dataverse trigger checks, plus safe bulk on/off and connection changes.",
     "main": "index.html",
     "icon": "icons/icon.svg",
-    "author": "Abhishek Bhansali, 365solution",
+    "author": "Abhishek Bhansali, 365Solution",
     "contributors": [
         {
             "name": "Abhishek Bhansali",
             "url": "https://www.365solution.dk/"
         },
         {
-            "name": "365solution",
+            "name": "365Solution",
             "url": "https://www.365solution.dk/"
         }
     ],

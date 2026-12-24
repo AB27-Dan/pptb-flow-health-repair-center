@@ -384,7 +384,7 @@ function header(): HTMLElement {
             { class: 'title' },
             h('img', { class: 'logo', src: './icons/icon.svg', alt: '', width: '32', height: '32' }),
             h('h1', {}, 'Flow Health & Repair Center'),
-            websiteLink('by 365solution'),
+            websiteLink(`by ${__TOOL_AUTHOR__}`),
             connection ? h('span', { class: `environment environment-${connection.environment.toLowerCase()}`, title: connection.url }, `${connection.name} (${connection.environment})`) : h('span', { class: 'muted' }, 'Not connected'),
             h('span', { class: `read-only ${state.repairMode ? 'repair-on' : ''}` }, state.repairMode ? 'Repair mode' : 'Read-only'),
             connection && !state.repairMode && h('button', { type: 'button', onClick: actions.enableRepair }, 'Turn on repair mode...'),
@@ -522,7 +522,7 @@ function render(): void {
             'footer',
             { class: 'muted' },
             h('span', {}, `Version ${__TOOL_VERSION__}`, state.dashboard ? `. Dashboard loaded ${formatDate(state.dashboard.refreshed)}` : ''),
-            h('span', {}, `By ${__TOOL_AUTHOR__}, `, websiteLink(new URL(__TOOL_WEBSITE__).host)),
+            h('span', {}, websiteLink(new URL(__TOOL_WEBSITE__).host)),
         ),
     );
 }
